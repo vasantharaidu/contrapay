@@ -20,8 +20,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +52,7 @@ import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
 import com.example.data.SettlementStatus
 import com.example.domain.ContraPaiseEngine
+import com.example.domain.ScannedExpenseDraft
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.ui.theme.LocalContraThemeConfig
 
@@ -60,6 +63,8 @@ fun NewEntrySheet(
     preselectedContact: ContraContact?,
     wallets: List<AccountWallet>,
     contacts: List<ContraContact>,
+    prefilledDraft: ScannedExpenseDraft? = null,
+    onOpenScanner: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -81,45 +86,55 @@ fun NewEntrySheet(
     val language = LocalContraThemeConfig.current.language
     val isLockedSettled = existingEntry?.settlementStatusEnum == SettlementStatus.SETTLED
 
-    var amountText by remember {
+    var amountText by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(
-            if (existingEntry != null) {
-                "${existingEntry.amountPaise / 100L}.${(existingEntry.amountPaise % 100L).toString().padStart(2, '0')}"
-            } else {
-                ""
+            when {
+                existingEntry != null ->
+                    "${existingEntry.amountPaise / 100L}.${(existingEntry.amountPaise % 100L).toString().padStart(2, '0')}"
+                prefilledDraft?.amountPaise != null ->
+                    "${prefilledDraft.amountPaise / 100L}.${(prefilledDraft.amountPaise % 100L).toString().padStart(2, '0')}"
+                else -> ""
             }
         )
     }
-    var title by remember { mutableStateOf(existingEntry?.title ?: "") }
-    var entryType by remember {
+    var title by remember(existingEntry?.id, prefilledDraft) {
+        mutableStateOf(existingEntry?.title ?: prefilledDraft?.title ?: "")
+    }
+    var entryType by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(
-            existingEntry?.entryTypeEnum
-                ?: if (preselectedContact != null) EntryType.DEBIT_SELAVU else EntryType.DEBIT_SELAVU
+            existingEntry?.entryTypeEnum ?: EntryType.DEBIT_SELAVU
         )
     }
-    var category by remember {
+    var category by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(
             existingEntry?.categoryEnum
+                ?: prefilledDraft?.category
                 ?: if (preselectedContact != null) LedgerCategory.CONTRA_IOU else LedgerCategory.GROCERIES
         )
     }
-    var selectedWallet by remember {
+    var selectedWallet by remember(existingEntry?.id, prefilledDraft, wallets) {
         mutableStateOf(
-            wallets.firstOrNull { it.id == existingEntry?.walletId } ?: wallets.firstOrNull()
+            wallets.firstOrNull { it.id == existingEntry?.walletId }
+                ?: prefilledDraft?.let { draft ->
+                    wallets.firstOrNull { it.walletTypeEnum == draft.preferredWalletType }
+                }
+                ?: wallets.firstOrNull()
         )
     }
-    var selectedContact by remember {
+    var selectedContact by remember(existingEntry?.id, preselectedContact) {
         mutableStateOf(
             contacts.firstOrNull { it.id == existingEntry?.contactId } ?: preselectedContact
         )
     }
-    var contraDirection by remember {
+    var contraDirection by remember(existingEntry?.id, preselectedContact) {
         mutableStateOf(
             existingEntry?.contraDirectionEnum
                 ?: if (preselectedContact != null) ContraDirection.THEY_OWE_YOU else ContraDirection.NONE
         )
     }
-    var note by remember { mutableStateOf(existingEntry?.note ?: "") }
+    var note by remember(existingEntry?.id, prefilledDraft) {
+        mutableStateOf(existingEntry?.note ?: prefilledDraft?.note ?: "")
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val parsedPaise = ContraPaiseEngine.parseInrToPaise(amountText)
@@ -159,6 +174,22 @@ fun NewEntrySheet(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
+                }
+            }
+
+            if (existingEntry == null && onOpenScanner != null) {
+                FilledTonalButton(
+                    onClick = onOpenScanner,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("entry_sheet_scan_button")
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (prefilledDraft != null) "Re-scan UPI QR or Receipt" else "Scan UPI QR or Receipt to Auto-Fill"
+                    )
                 }
             }
 

@@ -129,12 +129,13 @@
           "description": "Bill category."
         },
         "amountPaise": { "type": "integer", "description": "Bill amount in positive Long paise." },
-        "dueDayOfMonth": { "type": "integer", "description": "Day of month due (1..31)." },
+        "dueDayOfMonth": { "type": "integer", "description": "Day of month due (1..31), or weekday (1=Mon..7=Sun) for WEEKLY bills." },
         "walletId": { "type": "string", "description": "Default wallet ID." },
         "walletName": { "type": "string", "description": "Default wallet name." },
         "payeeUpiId": { "type": "string", "description": "Optional payee UPI ID." },
-        "frequency": { "type": "string", "enum": ["MONTHLY", "QUARTERLY", "YEARLY"], "description": "Recurrence frequency." },
-        "lastPaidMonthKey": { "type": "string", "description": "Optional YYYY-MM string of last paid cycle." },
+        "frequency": { "type": "string", "enum": ["WEEKLY", "MONTHLY", "QUARTERLY", "YEARLY"], "description": "Recurrence frequency." },
+        "lastPaidMonthKey": { "type": "string", "description": "Optional YYYY-MM or YYYY-Www string of last paid cycle." },
+        "lastActualPaidPaise": { "type": "integer", "description": "Optional actual amount paid in Long paise for the last paid cycle (compared against budgeted amountPaise)." },
         "active": { "type": "boolean", "description": "Whether the recurring bill is active." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }

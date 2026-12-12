@@ -132,8 +132,9 @@ service cloud.firestore {
         data.walletId is string && isValidId(data.walletId) &&
         data.walletName is string && data.walletName.size() >= 1 && data.walletName.size() <= 50 &&
         (!('payeeUpiId' in data) || data.payeeUpiId == null || (data.payeeUpiId is string && data.payeeUpiId.size() <= 80)) &&
-        data.frequency is string && data.frequency in ['MONTHLY', 'QUARTERLY', 'YEARLY'] &&
+        data.frequency is string && data.frequency in ['WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'] &&
         (!('lastPaidMonthKey' in data) || data.lastPaidMonthKey == null || (data.lastPaidMonthKey is string && data.lastPaidMonthKey.size() <= 10)) &&
+        (!('lastActualPaidPaise' in data) || data.lastActualPaidPaise == null || (data.lastActualPaidPaise is int && data.lastActualPaidPaise > 0 && data.lastActualPaidPaise <= 100000000000)) &&
         data.active is bool &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -329,7 +330,7 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'userId', 'title', 'category', 'amountPaise', 'dueDayOfMonth',
             'walletId', 'walletName', 'payeeUpiId', 'frequency',
-            'lastPaidMonthKey', 'active', 'createdAt', 'updatedAt'
+            'lastPaidMonthKey', 'lastActualPaidPaise', 'active', 'createdAt', 'updatedAt'
           ]) &&
           isValidBill(incoming(), userId);
 
@@ -339,13 +340,13 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           (
-            // Action 1: Mark bill paid for a month cycle or toggle active state
-            incoming().diff(existing()).affectedKeys().hasOnly(['lastPaidMonthKey', 'active', 'updatedAt']) ||
+            // Action 1: Mark bill paid for a cycle with actual paid amount or toggle active state
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastPaidMonthKey', 'lastActualPaidPaise', 'active', 'updatedAt']) ||
             // Action 2: Edit recurring bill details
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'category', 'amountPaise', 'dueDayOfMonth',
               'walletId', 'walletName', 'payeeUpiId', 'frequency',
-              'lastPaidMonthKey', 'active', 'updatedAt'
+              'lastPaidMonthKey', 'lastActualPaidPaise', 'active', 'updatedAt'
             ])
           );
 

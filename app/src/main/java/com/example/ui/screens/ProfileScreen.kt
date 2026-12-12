@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +66,7 @@ import com.example.BuildConfig
 import com.example.data.AppLanguage
 import com.example.data.CopyPersona
 import com.example.data.DiagnosticLogStore
+import com.example.data.EntryType
 import com.example.data.StatementExporter
 import com.example.domain.ContraPaiseEngine
 import com.example.ui.components.BadgeTone
@@ -191,9 +194,9 @@ fun ProfileScreen(
         item(key = "menu_statements") {
             ProfileMenuCard(
                 icon = Icons.Default.Description,
-                title = "Financial Statements (CSV / PDF)",
-                subtitle = "Export ${data.entries.size} paise-exact ledger entries & net worth summary",
-                badge = "Export",
+                title = "Financial Statements (Excel / CSV / PDF)",
+                subtitle = "Monthly Excel reconciliation workbook (.xlsx) + CSV & PDF statements",
+                badge = "Excel",
                 onClick = { onOpenSubScreen(ProfileSubScreen.STATEMENTS) },
                 testTag = "menu_statements"
             )
@@ -379,11 +382,32 @@ fun FinancialStatementsSubScreen(
 ) {
     val context = LocalContext.current
     val ownerName = data.profile?.displayName?.ifBlank { "ContraPay User" } ?: "ContraPay User"
+    val monthFmt = remember { SimpleDateFormat("yyyy-MM", Locale.US) }
+
+    val availableMonths = remember(data.entries, data.currentMonthKey) {
+        val fromEntries = data.entries.map { monthFmt.format(Date(it.entryDateMillis)) }
+        (listOf(data.currentMonthKey) + fromEntries)
+            .distinct()
+            .sortedDescending() + listOf("ALL")
+    }
+    var selectedMonth by remember(data.currentMonthKey) { mutableStateOf(data.currentMonthKey) }
+
+    val filteredEntries = remember(data.entries, selectedMonth) {
+        if (selectedMonth == "ALL") data.entries
+        else data.entries.filter { monthFmt.format(Date(it.entryDateMillis)) == selectedMonth }
+    }
+    val periodCredits = remember(filteredEntries) {
+        filteredEntries.filter { it.entryTypeEnum == EntryType.CREDIT_VARAVU }.sumOf { it.amountPaise }
+    }
+    val periodDebits = remember(filteredEntries) {
+        filteredEntries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
+    }
+    val periodNetFlow = periodCredits - periodDebits
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Financial Statements") },
+                title = { Text("Monthly Reports & Excel") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -393,58 +417,177 @@ fun FinancialStatementsSubScreen(
             )
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp),
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            ContraCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Statement Summary (${data.currentMonthKey})", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Net Worth: ${ContraPaiseEngine.formatInr(data.netPosition.netWorthPaise)}",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum")
-                    )
-                    Text(
-                        text = "Entries: ${data.entries.size} • Wallets: ${data.wallets.size} • Contra Netted: ${ContraPaiseEngine.formatInr(data.netPosition.totalContraNettedPaise)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            item(key = "month_selector") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Select Reporting Period", style = MaterialTheme.typography.titleSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(availableMonths, key = { it }) { m ->
+                            val label = when (m) {
+                                "ALL" -> "All Time"
+                                data.currentMonthKey -> "$m (Current)"
+                                else -> m
+                            }
+                            FilterChip(
+                                selected = selectedMonth == m,
+                                onClick = { selectedMonth = m },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("export_period_$m")
+                            )
+                        }
+                    }
                 }
             }
 
-            Button(
-                onClick = {
-                    StatementExporter.exportCsvAndShare(context, ownerName, data.entries)
-                        .onSuccess { onShowMessage("Exported $it") }
-                        .onFailure { onShowMessage(it.localizedMessage ?: "CSV export failed") }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("export_csv_button")
-            ) {
-                Icon(Icons.Default.TableChart, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Export & Share CSV Statement")
+            item(key = "reconciliation_preview") {
+                ContraCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (selectedMonth == "ALL") "All-Time Reconciliation" else "Reconciliation ($selectedMonth)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            SemanticStatusPill(label = "${filteredEntries.size} Entries", tone = BadgeTone.CONTRA)
+                        }
+                        Text(
+                            text = "Net Worth: ${ContraPaiseEngine.formatInr(data.netPosition.netWorthPaise)}",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Varavu (Credits)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = ContraPaiseEngine.formatInr(periodCredits),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Selavu (Debits)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = ContraPaiseEngine.formatInr(periodDebits),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Period Net", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = ContraPaiseEngine.formatInr(periodNetFlow, includeSign = true),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Includes ${data.wallets.size} wallets, ${data.budgets.size} budgets, ${data.bills.size} recurring bills, ${data.contraSummaries.size} contra contacts, and ${data.groups.size} active groups.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
-            FilledTonalButton(
-                onClick = {
-                    StatementExporter.exportPdfAndShare(context, ownerName, data.netPosition, data.entries)
-                        .onSuccess { onShowMessage("Exported $it") }
-                        .onFailure { onShowMessage(it.localizedMessage ?: "PDF export failed") }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("export_pdf_button")
-            ) {
-                Icon(Icons.Default.PictureAsPdf, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Export & Share PDF Statement")
+            item(key = "excel_workbook_card") {
+                ContraCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.TableChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Executive Excel Reconciliation (.xlsx)", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = "Generates a styled 5-sheet Excel workbook with live =SUM() formulas, frozen headers, Indian Rupee (₹) formatting, and full reconciliation across:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• Executive Summary & Wallet Reconciliation\n• Monthly Expenses Cashbook (Varavu & Selavu)\n• Budgets & Recurring (Budget vs Actual Paid)\n• Contra Net-Off & Mutual IOU Reconciliation\n• Shared Groups Directory",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Button(
+                            onClick = {
+                                StatementExporter.exportMonthlyExcelAndShare(
+                                    context = context,
+                                    ownerName = ownerName,
+                                    monthKey = selectedMonth,
+                                    data = data
+                                )
+                                    .onSuccess { onShowMessage("Exported $it") }
+                                    .onFailure { onShowMessage(it.localizedMessage ?: "Excel export failed") }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("export_excel_button")
+                        ) {
+                            Icon(Icons.Default.TableChart, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Export Monthly Excel Workbook (.xlsx)")
+                        }
+                    }
+                }
+            }
+
+            item(key = "csv_pdf_actions") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            StatementExporter.exportCsvAndShare(context, ownerName, filteredEntries)
+                                .onSuccess { onShowMessage("Exported $it") }
+                                .onFailure { onShowMessage(it.localizedMessage ?: "CSV export failed") }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("export_csv_button")
+                    ) {
+                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("CSV")
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            StatementExporter.exportPdfAndShare(context, ownerName, data.netPosition, filteredEntries)
+                                .onSuccess { onShowMessage("Exported $it") }
+                                .onFailure { onShowMessage(it.localizedMessage ?: "PDF export failed") }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("export_pdf_button")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("PDF")
+                    }
+                }
             }
         }
     }

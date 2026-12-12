@@ -466,11 +466,32 @@ class ContraPayViewModel(
         }
     }
 
-    fun markBillPaid(bill: RecurringBill) {
+    fun markBillPaid(bill: RecurringBill, actualPaidPaise: Long = bill.amountPaise) {
         viewModelScope.launch {
-            repository.markBillPaidForMonth(currentUserId, bill, currentMonthKey)
-                .onSuccess { _toastMessage.value = "${bill.title} recorded as paid" }
+            val cycleKey = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
+                BillFrequency.currentWeekKey()
+            } else {
+                currentMonthKey
+            }
+            repository.markBillPaidForMonth(currentUserId, bill, cycleKey, actualPaidPaise)
+                .onSuccess {
+                    val paidText = ContraPaiseEngine.formatInr(actualPaidPaise)
+                    _toastMessage.value = "${bill.title} paid $paidText ($cycleKey)"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to mark bill paid" }
+        }
+    }
+
+    fun importRecurringBills(
+        rows: List<com.example.domain.ParsedRecurringBillRow>,
+        wallet: AccountWallet
+    ) {
+        viewModelScope.launch {
+            repository.importRecurringBillsBatch(currentUserId, rows, wallet)
+                .onSuccess { count ->
+                    _toastMessage.value = "Imported $count recurring expense${if (count == 1) "" else "s"}"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to import recurring expenses" }
         }
     }
 

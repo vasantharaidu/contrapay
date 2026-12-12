@@ -109,6 +109,7 @@ enum class SettlementStatus(val enLabel: String, val taLabel: String, val tangli
 }
 
 enum class BillFrequency(val displayName: String) {
+    WEEKLY("Weekly"),
     MONTHLY("Monthly"),
     QUARTERLY("Quarterly"),
     YEARLY("Yearly");
@@ -116,6 +117,34 @@ enum class BillFrequency(val displayName: String) {
     companion object {
         fun fromRaw(raw: String?): BillFrequency =
             entries.firstOrNull { it.name == raw } ?: MONTHLY
+
+        private val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+        fun weekdayShortLabel(dayOneToSeven: Int): String =
+            WEEKDAYS.getOrElse((dayOneToSeven - 1).coerceIn(0, 6)) { "Sun" }
+
+        fun todayWeekdayOneToSeven(): Int {
+            val cal = java.util.Calendar.getInstance()
+            return when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                java.util.Calendar.MONDAY -> 1
+                java.util.Calendar.TUESDAY -> 2
+                java.util.Calendar.WEDNESDAY -> 3
+                java.util.Calendar.THURSDAY -> 4
+                java.util.Calendar.FRIDAY -> 5
+                java.util.Calendar.SATURDAY -> 6
+                else -> 7
+            }
+        }
+
+        fun currentWeekKey(): String {
+            val cal = java.util.Calendar.getInstance().apply {
+                firstDayOfWeek = java.util.Calendar.MONDAY
+                minimalDaysInFirstWeek = 4
+            }
+            val year = cal.get(java.util.Calendar.YEAR)
+            val week = cal.get(java.util.Calendar.WEEK_OF_YEAR)
+            return "%04d-W%02d".format(java.util.Locale.US, year, week)
+        }
     }
 }
 
@@ -218,6 +247,7 @@ data class RecurringBill(
     val payeeUpiId: String? = null,
     val frequency: String = BillFrequency.MONTHLY.name,
     val lastPaidMonthKey: String? = null,
+    val lastActualPaidPaise: Long? = null,
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

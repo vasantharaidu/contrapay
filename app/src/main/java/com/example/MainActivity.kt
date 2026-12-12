@@ -73,6 +73,7 @@ import com.example.data.ContraContact
 import com.example.data.ContraPayRepository
 import com.example.data.LedgerEntry
 import com.example.data.ThemePreferencesStore
+import com.example.domain.ScannedExpenseDraft
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.ContraCard
@@ -89,6 +90,7 @@ import com.example.ui.screens.LedgerHomeScreen
 import com.example.ui.screens.NewEntrySheet
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfileSubScreen
+import com.example.ui.screens.ScanExpenseScreen
 import com.example.ui.screens.ThemeStudioScreen
 import com.example.ui.theme.ActiveThemeConfig
 import com.example.ui.theme.ContraPayAppTheme
@@ -189,6 +191,8 @@ private fun AuthenticatedContraPayShell(
     var activeSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
     var showNewEntrySheet by remember { mutableStateOf(false) }
     var showAppInviteDialog by remember { mutableStateOf(false) }
+    var showScannerScreen by remember { mutableStateOf(false) }
+    var scannedDraft by remember { mutableStateOf<ScannedExpenseDraft?>(null) }
     var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     var preselectedContact by remember { mutableStateOf<ContraContact?>(null) }
 
@@ -238,6 +242,29 @@ private fun AuthenticatedContraPayShell(
                 )
                 ProfileSubScreen.NONE -> Unit
             }
+        }
+        return
+    }
+
+    if (showScannerScreen) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ScanExpenseScreen(
+                onBack = { showScannerScreen = false },
+                onUseDraftForRecording = { draft ->
+                    showScannerScreen = false
+                    editingEntry = null
+                    preselectedContact = null
+                    scannedDraft = draft
+                    showNewEntrySheet = true
+                },
+                onShowMessage = { viewModel.showMessage(it) }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+            )
         }
         return
     }
@@ -358,11 +385,13 @@ private fun AuthenticatedContraPayShell(
                                     onRecordEntry = { openNewEntry(null) },
                                     onContraSettle = { selectedTab = 1 },
                                     onOpenProfile = { selectedTab = 3 },
+                                    onOpenScanner = { showScannerScreen = true },
                                     onOpenGroups = { selectedTab = 1 },
                                     onOpenInvite = { showAppInviteDialog = true },
                                     onEditEntry = { entry ->
                                         editingEntry = entry
                                         preselectedContact = null
+                                        scannedDraft = null
                                         showNewEntrySheet = true
                                     },
                                     onSaveWallet = { id, name, type, opening ->
@@ -404,7 +433,12 @@ private fun AuthenticatedContraPayShell(
                                     onSaveBill = { id, title, cat, amt, day, wallet, upi, freq, active ->
                                         viewModel.upsertBill(id, title, cat, amt, day, wallet, upi, freq, active)
                                     },
-                                    onMarkBillPaid = { viewModel.markBillPaid(it) },
+                                    onMarkBillPaid = { bill, actualPaise ->
+                                        viewModel.markBillPaid(bill, actualPaise)
+                                    },
+                                    onImportBills = { rows, wallet ->
+                                        viewModel.importRecurringBills(rows, wallet)
+                                    },
                                     onDeleteBill = { viewModel.deleteBill(it) },
                                     onShowMessage = { viewModel.showMessage(it) }
                                 )
@@ -538,21 +572,29 @@ private fun AuthenticatedContraPayShell(
             preselectedContact = preselectedContact,
             wallets = currentData.wallets.map { it.wallet },
             contacts = currentData.contacts,
+            prefilledDraft = scannedDraft,
+            onOpenScanner = {
+                showNewEntrySheet = false
+                showScannerScreen = true
+            },
             onDismiss = {
                 showNewEntrySheet = false
                 editingEntry = null
                 preselectedContact = null
+                scannedDraft = null
             },
             onSave = { id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis ->
                 viewModel.saveEntry(id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis)
                 showNewEntrySheet = false
                 editingEntry = null
                 preselectedContact = null
+                scannedDraft = null
             },
             onDelete = { entryId ->
                 viewModel.deleteEntry(entryId)
                 showNewEntrySheet = false
                 editingEntry = null
+                scannedDraft = null
             }
         )
     }

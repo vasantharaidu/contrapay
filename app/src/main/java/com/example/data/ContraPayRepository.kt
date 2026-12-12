@@ -707,18 +707,28 @@ class ContraPayRepository(
     suspend fun markBillPaidForMonth(
         userId: String,
         bill: RecurringBill,
-        monthKey: String
+        monthKey: String,
+        actualPaidPaise: Long = bill.amountPaise
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/bills/${bill.id}") {
         val uid = requireUserId(userId)
+        require(actualPaidPaise in 1L..100_000_000_000L) { "Actual paid amount must be greater than ₹0.00" }
         val batch = db.batch()
         val billRef = userDoc(uid).collection("bills").document(bill.id)
         batch.update(
             billRef,
             mapOf(
                 "lastPaidMonthKey" to monthKey,
+                "lastActualPaidPaise" to actualPaidPaise,
                 "updatedAt" to serverTimestampValue()
             )
         )
+        val variancePaise = bill.amountPaise - actualPaidPaise
+        val noteText = when {
+            variancePaise == 0L -> "Recurring bill paid (On Budget)"
+            variancePaise > 0L -> "Recurring bill paid • Budget ${com.example.domain.ContraPaiseEngine.formatInr(bill.amountPaise)}, Saved ${com.example.domain.ContraPaiseEngine.formatInr(variancePaise)}"
+            else -> "Recurring bill paid • Budget ${com.example.domain.ContraPaiseEngine.formatInr(bill.amountPaise)}, Over by ${com.example.domain.ContraPaiseEngine.formatInr(-variancePaise)}"
+        }.take(240)
+
         val entryRef = userDoc(uid).collection("entries").document()
         batch.set(
             entryRef,
@@ -726,19 +736,70 @@ class ContraPayRepository(
                 "userId" to uid,
                 "title" to "${bill.title} ($monthKey)".take(100),
                 "entryType" to EntryType.DEBIT_SELAVU.name,
-                "amountPaise" to bill.amountPaise,
+                "amountPaise" to actualPaidPaise,
                 "category" to bill.category,
                 "walletId" to bill.walletId,
                 "walletName" to bill.walletName.take(50),
                 "contraDirection" to ContraDirection.NONE.name,
                 "settlementStatus" to SettlementStatus.SETTLED.name,
-                "note" to "Recurring bill paid",
+                "note" to noteText,
                 "entryDateMillis" to System.currentTimeMillis(),
                 "createdAt" to serverTimestampValue(),
                 "updatedAt" to serverTimestampValue()
             ).toFirestorePayload()
         )
         batch.commit().await()
+    }
+
+    suspend fun importRecurringBillsBatch(
+        userId: String,
+        rows: List<com.example.domain.ParsedRecurringBillRow>,
+        wallet: AccountWallet
+    ): Result<Int> {
+        val path = "users/$userId/bills"
+        return try {
+            val uid = requireUserId(userId)
+            val validRows = rows.filter { it.title.isNotBlank() && it.budgetPaise in 1L..100_000_000_000L }
+            require(validRows.isNotEmpty()) { "No valid recurring expenses selected for import" }
+
+            val col = userDoc(uid).collection("bills")
+            validRows.chunked(150).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { row ->
+                    val ref = col.document()
+                    val safeCategory = if (row.category.budgetEligible) row.category else LedgerCategory.OTHER
+                    val safeDueDay = if (row.frequency == BillFrequency.WEEKLY) {
+                        row.dueDay.coerceIn(1, 7)
+                    } else {
+                        row.dueDay.coerceIn(1, 31)
+                    }
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "userId" to uid,
+                            "title" to row.title.trim().take(80),
+                            "category" to safeCategory.name,
+                            "amountPaise" to row.budgetPaise,
+                            "dueDayOfMonth" to safeDueDay,
+                            "walletId" to wallet.id,
+                            "walletName" to wallet.name.take(50),
+                            "payeeUpiId" to row.payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
+                            "frequency" to row.frequency.name,
+                            "active" to true,
+                            "createdAt" to serverTimestampValue(),
+                            "updatedAt" to serverTimestampValue()
+                        ).toFirestorePayload()
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(validRows.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun deleteBill(userId: String, billId: String): Result<Unit> =

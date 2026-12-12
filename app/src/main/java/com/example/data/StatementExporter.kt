@@ -17,8 +17,44 @@ import java.util.Locale
 
 object StatementExporter {
 
+    private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     private val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale("en", "IN"))
     private val fileStampFormatter = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US)
+
+    fun exportMonthlyExcelAndShare(
+        context: Context,
+        ownerName: String,
+        monthKey: String,
+        data: com.example.viewmodel.ContraDashboardData
+    ): Result<String> {
+        return try {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val safePeriod = monthKey.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val file = File(exportDir, "ContraPay_Reconciliation_${safePeriod}_${fileStampFormatter.format(Date())}.xlsx")
+            ExcelWorkbookExporter.writeMonthlyReconciliationWorkbook(
+                outFile = file,
+                ownerName = ownerName,
+                monthKey = monthKey,
+                data = data
+            )
+            shareFile(context, file, XLSX_MIME, "ContraPay Monthly Excel Report ($monthKey)")
+            Result.success(file.name)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun exportRecurringTemplateXlsxAndShare(context: Context): Result<String> {
+        return try {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(exportDir, "ContraPay_Recurring_Import_Template.xlsx")
+            ExcelWorkbookExporter.writeRecurringImportTemplate(file)
+            shareFile(context, file, XLSX_MIME, "ContraPay Recurring Expenses Excel Template")
+            Result.success(file.name)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     fun exportCsvAndShare(
         context: Context,

@@ -436,3 +436,69 @@ test("SharedGroups & GroupInvites: single-member archive preserves logs, joining
       .get()
   );
 });
+
+test("7. Weekly recurring bills (Milk, Fruits, Veggies) allow WEEKLY frequency and ISO week paid keys", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  const billRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("bills")
+    .doc("bill_weekly_milk");
+
+  await assertSucceeds(
+    billRef.set({
+      userId: ALICE_UID,
+      title: "Weekly Milk Delivery",
+      category: "GROCERIES",
+      amountPaise: 42000,
+      dueDayOfMonth: 7,
+      walletId: "w_upi",
+      walletName: "UPI Wallet",
+      frequency: "WEEKLY",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    billRef.update({
+      lastPaidMonthKey: "2026-W50",
+      lastActualPaidPaise: 46500,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Zero or negative actual paid amount must fail
+  await assertFails(
+    billRef.update({
+      lastPaidMonthKey: "2026-W51",
+      lastActualPaidPaise: 0,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Invalid frequency must still fail
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("bills")
+      .doc("bill_invalid_freq")
+      .set({
+        userId: ALICE_UID,
+        title: "Invalid",
+        category: "GROCERIES",
+        amountPaise: 10000,
+        dueDayOfMonth: 1,
+        walletId: "w_upi",
+        walletName: "UPI Wallet",
+        frequency: "HOURLY",
+        active: true,
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+});
