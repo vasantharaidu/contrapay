@@ -1,0 +1,740 @@
+================================================================================
+FILE: README_AI_STUDIO.md
+================================================================================
+# Pangu-Style Expense Splitting Android App — Google AI Studio Starter Pack
+
+## How to Use These Files in Google AI Studio (`aistudio.google.com/apps`)
+1. Open **Google AI Studio** (`aistudio.google.com/apps`) -> **Build mode**.
+2. Select **Android** in the platform picker (for native Kotlin + Jetpack Compose + Firebase APK/AAB generation).
+3. Attach or paste `AI_STUDIO_MASTER_PROMPT.md` as your initial build prompt, and upload/reference the Kotlin source files inside `app/src/main/java/com/pangu/split/` so the AI Studio agent scaffolds the exact paise-exact financial engine, 10 unified theme packs, 5 structural layouts, 5-tab Group Details + Messenger Chat, Add/Edit Expense split calculator, and +91 WhatsApp / UPI settlement flows.
+4. Enable **Firebase** (Authentication + Cloud Firestore) from the setup card when prompted.
+5. Customize the app name and `applicationId` in `AI_STUDIO_MASTER_PROMPT.md` if publishing side-by-side with `vasantharaidu/SplitMate-Android`.
+
+## Included Files
+- `AI_STUDIO_MASTER_PROMPT.md`: Complete, self-contained specification formatted specifically for Google AI Studio's Android Build Agent (single-activity Jetpack Compose + Firebase).
+- `app/src/main/java/com/pangu/split/domain/PaiseLedgerEngine.kt`: Deterministic `Long`-based paise arithmetic, 5 split modes (Equally, Unequally, Percentage, Exact, Shares) with remainder redistribution, pairwise debt simplification, `+91` WhatsApp nudge builder, and `upi://pay` deep-link builder.
+- `app/src/main/java/com/pangu/split/ui/theme/UnifiedThemeSystem.kt`: All 10 unified Theme Packs (bundling colors, surface physics, typography, and default layout) + 5 structural layouts + tabular numerals (`tnum`).
+- `app/src/main/java/com/pangu/split/ui/screens/HomeAndLedgerComponents.kt`: WExpenses-aligned 3-zone ledger row, Net Balance hero card, Active Groups strip, and 4-tab bottom navigation.
+- `app/src/main/java/com/pangu/split/ui/screens/GroupDetailsScreen.kt`: Exact 5-tab Group Details screen (`Overview`, `Activity`, `Member`, `Chat`, `Chart`) with full messenger UI.
+- `app/src/main/java/com/pangu/split/ui/screens/AddEditExpenseSheet.kt`: Mobile-first Add/Edit Expense modal with top INR amount input, category chips, 5 split modes, and live paise split preview.
+- `app/src/main/java/com/pangu/split/ui/screens/ThemeStudioScreen.kt`: Interactive Theme Studio with Theme Presets list, independent Layout/Font overrides, sandboxed Home/Groups/Expenses live previews, and manual Apply/Reset.
+- `firestore.rules`: Production Firestore security rules enforcing group membership access and server-validated financial records.
+
+
+================================================================================
+FILE: AI_STUDIO_MASTER_PROMPT.md
+================================================================================
+Build a native Android application in Kotlin and Jetpack Compose (Material 3, single-activity architecture) modeled after WExpenses and Pangu (பங்கு) — a premium group expense-splitting, personal finance dashboard, and group messenger app.
+
+### 1. APP IDENTITY & BACKEND SETUP
+- App Name: Pangu (or customize to your chosen new app name; keep all UI strings in `strings.xml` supporting English, Tamil, and Tanglish).
+- Backend: Configure Firebase Authentication (Google Sign-In / Phone) and Cloud Firestore with offline persistence enabled.
+- Core Financial Rule: Store and calculate ALL monetary values in `Long` paise (`100L == ₹1.00`). Never use `Float` or `Double` for currency storage or split calculations. Format all amounts in INR (`₹1,250.00`) using `fontFeatureSettings = "tnum"` (tabular numerals).
+
+### 2. NAVIGATION & WEXPENSES-GRADE VISUAL ALIGNMENT
+- Global Bottom Navigation (4 tabs + central "+" Add Expense CTA):
+  1. **Home**: Greeting + profile avatar, single Net Balance Hero Card ("You are owed ₹X" or "You owe ₹Y") with 2 sub-tiles ("You owe" vs "You are owed") and 2 action buttons ("Add Expense", "Settle Up"), Active Groups horizontal cards, and Recent Transactions list.
+  2. **Groups**: Searchable group directory, Create Group modal, Join Group via invite code/link, and clean 3-zone group rows.
+  3. **Activity**: Chronological cross-group audit feed with category filters and expandable edit/settlement details.
+  4. **Profile**: User profile card (Name, +91 phone, UPI ID) + prominent navigation cards for **Theme Studio**, **Analytics & Export (CSV/PDF)**, **App Update**, **Crash Diagnosis**, and **Help**.
+- Unified 3-Zone Ledger Row (`64.dp` min height, `16.dp` screen padding):
+  - Left: `40.dp` rounded icon/avatar badge.
+  - Center: 1-line SemiBold title + 1-line payer/date subtitle.
+  - Right: Right-aligned tabular INR figure + semantic status pill ("You owe", "You are owed", "Payment requested", "Awaiting confirmation", "Settled"). Never rely on color alone and never mark a group settled if any paise remain unpaid.
+
+### 3. GROUP DETAILS — EXACT 5 TABS IN ORDER
+When opening any group, display a top app bar with group name, member count, total spend, and invite button, followed by these exact 5 tabs:
+1. **Overview**: Group spend summary, pairwise simplified settlement suggestions ("Pay [Member] ₹X" with direct **Settle** and **Remind** buttons), and the chronological expense ledger.
+2. **Activity**: Filterable group audit feed (All, Expenses, Edits, Settlements, Members) with expandable before/after edit snapshots.
+3. **Member**: Polite, non-judgmental ledger per member (Paid, Share, Owed, Receivable) with a **Remind** button for unpaid balances.
+4. **Chat**: True messenger UI (not a comment box) with pinned group net-balance banner, incoming/outgoing bubbles, sender avatars, read/delivery ticks, inline Expense and Settlement cards inside the chat stream, and an IME-aware multi-line composer with keyboard send. Hide the floating "+ Add Expense" button on the Chat tab so it never covers the composer.
+5. **Chart**: Data-backed settlement progress bar, category breakdown donut chart, and member contribution comparison bars.
+
+### 4. ADD / EDIT EXPENSE & SAFE SETTLEMENTS
+- **Add / Edit Expense Modal**: Large top INR amount input with numeric keypad focus, Expense Title, Category chips (Food, Travel, Stay, Grocery, Fuel, Utilities, Entertainment), Paid By selector, Date picker, Participant selector, and 5 split tabs (**Equally**, **Unequally**, **Percentage**, **Exact**, **Shares**) with a live paise-exact split preview and deterministic remainder distribution. Editing or deleting an expense recalculates balances cleanly and records an audit entry.
+- **Settlements & +91 WhatsApp Nudges**:
+  - Support UPI deep links (`upi://pay?pa=...&pn=...&am=...&cu=INR`) and manual payment recording.
+  - Strictly separate `PaymentRequested` (`Awaiting confirmation`) from `PaymentConfirmed` (`Settled`). Never mark a payment settled merely because a UPI or WhatsApp link was opened, and prevent duplicate pending settlement requests.
+  - WhatsApp Reminder: Validate and normalize Indian phone numbers (`+91`), show a message preview dialog with exact INR amount and group context, and open `https://wa.me/<digits>?text=<encoded>` with fallback to Android's native share chooser.
+
+### 5. UNIFIED THEME STUDIO (10 THEME PACKS + 5 LAYOUTS + 5 FONTS)
+Build `ThemeStudioScreen` with a visual Theme Presets list where each Theme Pack bundles its own colors, surface physics (corner radius, border width, translucency), default typography style, and recommended structural layout—while allowing independent Layout and Typography overrides:
+1. **Liquid Glass (Default)**: Frosted translucent surfaces, 1.dp specular borders, 22.dp radius, Geometric Sans, Bento Grid layout.
+2. **Clean Light Bento**: Crisp white cards, 1.dp slate borders, 18.dp radius, Geometric Sans, Bento Grid layout.
+3. **Neo Bank Dark**: Deep navy (#0B1120), cyan/amber accents, 20.dp radius, Geometric Sans, Chart Dashboard layout.
+4. **Vibrant Gradient**: Soft violet-rose-amber mesh backdrop, 24.dp glass cards, Rounded Playful headings, Bento Grid layout.
+5. **Swiss Editorial**: Warm paper (#FAF8F5), 1.dp ink borders, sharp 4.dp corners, Editorial Serif headings, Compact Ledger layout.
+6. **Soft Pastel**: Lavender/cream tinted surfaces, 26.dp pill cards, Rounded Playful typography, Bento Grid layout.
+7. **Neo Brutalist**: Cream (#FFFBEB), hard 2.5.dp black borders, 8.dp corners, Condensed Uppercase headings, Compact Ledger layout.
+8. **Cyberpunk Neon**: Pitch-dark (#090A10), neon teal/magenta 1.dp borders, 12.dp corners, Monospace Terminal typography, Chart Dashboard layout.
+9. **Organic Sage**: Natural sage/linen surfaces, 22.dp soft cards, Editorial Serif headings, Bento Grid layout.
+10. **Luxury Obsidian**: Deepest black (#070708), metallic gold (#D4AF37) hairline borders, 18.dp radius, Editorial Serif headings, Collapsing Hero layout.
+
+Include a sandboxed Live Preview Stage (Home, Groups, Expenses sample data) and manual **Reset** and **Apply** buttons persisted via Jetpack Preferences DataStore, plus 6 local template AI Copy Personas (Friendly Companion default) and English/Tamil/Tanglish support.
+
+
+================================================================================
+FILE: app/src/main/java/com/pangu/split/domain/PaiseLedgerEngine.kt
+================================================================================
+package com.pangu.split.domain
+
+import android.net.Uri
+import java.text.NumberFormat
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+enum class SplitMethod {
+    EQUALLY,
+    UNEQUALLY,
+    PERCENTAGE,
+    EXACT,
+    SHARES
+}
+
+enum class SettlementStatus {
+    PAYMENT_REQUESTED,
+    AWAITING_CONFIRMATION,
+    PAYMENT_CONFIRMED
+}
+
+data class ParticipantSplitInput(
+    val memberId: String,
+    val displayName: String,
+    val isIncluded: Boolean = true,
+    val exactPaise: Long = 0L,
+    val percentageBasisPoints: Int = 0, // 10000 == 100.00%
+    val shares: Int = 1
+)
+
+data class CalculatedShare(
+    val memberId: String,
+    val displayName: String,
+    val sharePaise: Long
+)
+
+data class PairwiseSettlementSuggestion(
+    val fromMemberId: String,
+    val fromMemberName: String,
+    val toMemberId: String,
+    val toMemberName: String,
+    val amountPaise: Long
+)
+
+object PaiseLedgerEngine {
+
+    /**
+     * Formats Long paise into INR string without floating-point arithmetic.
+     */
+    fun formatInr(paise: Long, includeSign: Boolean = false): String {
+        val absPaise = abs(paise)
+        val rupees = absPaise / 100L
+        val rem = absPaise % 100L
+        val formattedRupees = NumberFormat.getIntegerInstance(Locale("en", "IN")).format(rupees)
+        val sign = when {
+            !includeSign -> ""
+            paise < 0L -> "-"
+            paise > 0L -> "+"
+            else -> ""
+        }
+        return "$sign₹$formattedRupees.${rem.toString().padStart(2, '0')}"
+    }
+
+    /**
+     * Deterministic paise-exact split calculation with remainder distribution.
+     */
+    fun calculateSplits(
+        totalPaise: Long,
+        method: SplitMethod,
+        participants: List<ParticipantSplitInput>,
+        payerId: String
+    ): Result<List<CalculatedShare>> {
+        if (totalPaise <= 0L) return Result.failure(IllegalArgumentException("Amount must be greater than ₹0.00"))
+        val active = participants.filter { it.isIncluded }
+        if (active.isEmpty()) return Result.failure(IllegalArgumentException("Select at least one participant"))
+
+        return when (method) {
+            SplitMethod.EQUALLY -> {
+                val count = active.size.toLong()
+                val base = totalPaise / count
+                val remainder = (totalPaise % count).toInt()
+                // Order payer last for extra 1-paisa remainder fairness
+                val ordered = active.sortedBy { if (it.memberId == payerId) 1 else 0 }
+                val shares = ordered.mapIndexed { idx, p ->
+                    val extra = if (idx < remainder) 1L else 0L
+                    CalculatedShare(p.memberId, p.displayName, base + extra)
+                }
+                Result.success(shares)
+            }
+
+            SplitMethod.UNEQUALLY, SplitMethod.EXACT -> {
+                val sum = active.sumOf { it.exactPaise }
+                if (sum != totalPaise) {
+                    val diff = totalPaise - sum
+                    return Result.failure(
+                        IllegalArgumentException("Split total differs by ${formatInr(diff, includeSign = true)}")
+                    )
+                }
+                Result.success(active.map { CalculatedShare(it.memberId, it.displayName, it.exactPaise) })
+            }
+
+            SplitMethod.PERCENTAGE -> {
+                val totalBps = active.sumOf { it.percentageBasisPoints }
+                if (totalBps != 10_000) {
+                    return Result.failure(
+                        IllegalArgumentException("Percentages must total 100.00% (currently ${totalBps / 100.0}%)")
+                    )
+                }
+                val raw = active.map { p ->
+                    val exact = (totalPaise * p.percentageBasisPoints) / 10_000L
+                    p to exact
+                }.toMutableList()
+                var remainder = totalPaise - raw.sumOf { it.second }
+                var idx = 0
+                while (remainder > 0L && raw.isNotEmpty()) {
+                    val current = raw[idx % raw.size]
+                    raw[idx % raw.size] = current.first to (current.second + 1L)
+                    remainder--
+                    idx++
+                }
+                Result.success(raw.map { CalculatedShare(it.first.memberId, it.first.displayName, it.second) })
+            }
+
+            SplitMethod.SHARES -> {
+                val totalShares = active.sumOf { it.shares.coerceAtLeast(0) }
+                if (totalShares <= 0) {
+                    return Result.failure(IllegalArgumentException("Total shares must be at least 1"))
+                }
+                val raw = active.map { p ->
+                    val s = p.shares.coerceAtLeast(0).toLong()
+                    p to ((totalPaise * s) / totalShares.toLong())
+                }.toMutableList()
+                var remainder = totalPaise - raw.sumOf { it.second }
+                var idx = 0
+                while (remainder > 0L && raw.isNotEmpty()) {
+                    val current = raw[idx % raw.size]
+                    if (current.first.shares > 0) {
+                        raw[idx % raw.size] = current.first to (current.second + 1L)
+                        remainder--
+                    }
+                    idx++
+                }
+                Result.success(raw.map { CalculatedShare(it.first.memberId, it.first.displayName, it.second) })
+            }
+        }
+    }
+
+    /**
+     * Simplifies net member balances (paise) into minimal pairwise settlement suggestions.
+     * Positive netPaise = creditor (is owed money); Negative netPaise = debtor (owes money).
+     */
+    fun simplifyDebts(
+        memberNames: Map<String, String>,
+        netBalancesPaise: Map<String, Long>
+    ): List<PairwiseSettlementSuggestion> {
+        val debtors = netBalancesPaise
+            .filter { it.value < 0L }
+            .map { it.key to abs(it.value) }
+            .sortedByDescending { it.second }
+            .toMutableList()
+
+        val creditors = netBalancesPaise
+            .filter { it.value > 0L }
+            .map { it.key to it.value }
+            .sortedByDescending { it.second }
+            .toMutableList()
+
+        val suggestions = mutableListOf<PairwiseSettlementSuggestion>()
+        var dIdx = 0
+        var cIdx = 0
+
+        while (dIdx < debtors.size && cIdx < creditors.size) {
+            val (debtorId, debtAmt) = debtors[dIdx]
+            val (creditorId, creditAmt) = creditors[cIdx]
+            val settleAmt = minOf(debtAmt, creditAmt)
+
+            if (settleAmt > 0L) {
+                suggestions.add(
+                    PairwiseSettlementSuggestion(
+                        fromMemberId = debtorId,
+                        fromMemberName = memberNames[debtorId] ?: "Member",
+                        toMemberId = creditorId,
+                        toMemberName = memberNames[creditorId] ?: "Member",
+                        amountPaise = settleAmt
+                    )
+                )
+            }
+
+            val remDebt = debtAmt - settleAmt
+            val remCredit = creditAmt - settleAmt
+
+            if (remDebt == 0L) dIdx++ else debtors[dIdx] = debtorId to remDebt
+            if (remCredit == 0L) cIdx++ else creditors[cIdx] = creditorId to remCredit
+        }
+
+        return suggestions
+    }
+
+    /**
+     * Normalizes Indian mobile numbers to E.164 digits without '+' (e.g., "919876543210") for wa.me.
+     */
+    fun normalizeIndianPhoneForWhatsApp(rawPhone: String?): String? {
+        if (rawPhone.isNullOrBlank()) return null
+        val digits = rawPhone.filter { it.isDigit() }
+        return when {
+            digits.length == 10 && digits.first() in listOf('6', '7', '8', '9') -> "91$digits"
+            digits.length == 11 && digits.startsWith("0") && digits[1] in listOf('6', '7', '8', '9') -> "91${digits.drop(1)}"
+            digits.length == 12 && digits.startsWith("91") && digits[2] in listOf('6', '7', '8', '9') -> digits
+            digits.length in 11..15 -> digits
+            else -> null
+        }
+    }
+
+    fun buildWhatsAppReminderUri(
+        rawPhone: String?,
+        recipientName: String,
+        amountPaise: Long,
+        groupName: String
+    ): Result<Uri> {
+        val normalized = normalizeIndianPhoneForWhatsApp(rawPhone)
+            ?: return Result.failure(IllegalArgumentException("Valid mobile number with country code is required"))
+        val amountText = formatInr(amountPaise)
+        val message = "Hi $recipientName! Just a friendly reminder about $amountText pending for our $groupName expenses. Whenever convenient, please have a look. Thanks!"
+        val uri = Uri.parse("https://wa.me/$normalized?text=${Uri.encode(message)}")
+        return Result.success(uri)
+    }
+
+    fun buildUpiPaymentUri(
+        payeeUpiId: String,
+        payeeName: String,
+        amountPaise: Long,
+        transactionNote: String
+    ): Result<Uri> {
+        if (payeeUpiId.isBlank() || !payeeUpiId.contains("@")) {
+            return Result.failure(IllegalArgumentException("Valid UPI ID (e.g. name@upi) is required"))
+        }
+        val rupeesDecimal = "${amountPaise / 100L}.${(amountPaise % 100L).toString().padStart(2, '0')}"
+        val uri = Uri.Builder()
+            .scheme("upi")
+            .authority("pay")
+            .appendQueryParameter("pa", payeeUpiId.trim())
+            .appendQueryParameter("pn", payeeName.trim())
+            .appendQueryParameter("am", rupeesDecimal)
+            .appendQueryParameter("cu", "INR")
+            .appendQueryParameter("tn", transactionNote.take(50))
+            .build()
+        return Result.success(uri)
+    }
+}
+
+
+================================================================================
+FILE: app/src/main/java/com/pangu/split/ui/theme/UnifiedThemeSystem.kt
+================================================================================
+package com.pangu.split.ui.theme
+
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+enum class PanguLayoutMode(val id: String, val displayName: String) {
+    BENTO_GRID("bento_grid", "Bento Grid"),
+    CHART_DASHBOARD("chart_dashboard", "Chart Dashboard"),
+    COLLAPSING_HERO("collapsing_hero", "Collapsing Hero Sheet"),
+    COMPACT_LEDGER("compact_ledger", "Compact Ledger"),
+    SWIPE_DECK_RADIAL("swipe_deck_radial", "Swipe Deck Radial")
+}
+
+enum class PanguTypographyStyle(val id: String, val displayName: String) {
+    GEOMETRIC_SANS("geometric_sans", "Geometric Sans"),
+    EDITORIAL_SERIF("editorial_serif", "Editorial Serif"),
+    CONDENSED_UPPERCASE("condensed_uppercase", "Condensed Uppercase"),
+    MONOSPACE_TERMINAL("monospace_terminal", "Monospace Terminal"),
+    ROUNDED_PLAYFUL("rounded_playful", "Rounded Playful")
+}
+
+/**
+ * Each Unified Theme Pack bundles its own colors, surface physics,
+ * default typography, and recommended layout structure.
+ */
+enum class PanguThemePack(
+    val id: String,
+    val displayName: String,
+    val tagline: String,
+    val defaultLayout: PanguLayoutMode,
+    val defaultTypography: PanguTypographyStyle
+) {
+    LIQUID_GLASS("liquid_glass", "Liquid Glass", "Frosted glass, specular borders, Bento Grid", PanguLayoutMode.BENTO_GRID, PanguTypographyStyle.GEOMETRIC_SANS),
+    CLEAN_LIGHT_BENTO("clean_light_bento", "Clean Light Bento", "Crisp white cards, slate hairlines, Bento Grid", PanguLayoutMode.BENTO_GRID, PanguTypographyStyle.GEOMETRIC_SANS),
+    NEO_BANK_DARK("neo_bank_dark", "Neo Bank Dark", "Deep navy surfaces, cyan & amber charts", PanguLayoutMode.CHART_DASHBOARD, PanguTypographyStyle.GEOMETRIC_SANS),
+    VIBRANT_GRADIENT("vibrant_gradient", "Vibrant Gradient", "Violet-rose mesh backdrop, playful cards", PanguLayoutMode.BENTO_GRID, PanguTypographyStyle.ROUNDED_PLAYFUL),
+    SWISS_EDITORIAL("swiss_editorial", "Swiss Editorial", "Warm paper, sharp 4dp corners, Serif ledger", PanguLayoutMode.COMPACT_LEDGER, PanguTypographyStyle.EDITORIAL_SERIF),
+    SOFT_PASTEL("soft_pastel", "Soft Pastel", "Lavender & cream surfaces, rounded cards", PanguLayoutMode.BENTO_GRID, PanguTypographyStyle.ROUNDED_PLAYFUL),
+    NEO_BRUTALIST("neo_brutalist", "Neo Brutalist", "Hard 2.5dp black borders, high-contrast ledger", PanguLayoutMode.COMPACT_LEDGER, PanguTypographyStyle.CONDENSED_UPPERCASE),
+    CYBERPUNK_NEON("cyberpunk_neon", "Cyberpunk Neon", "Pitch dark, neon teal/magenta terminal", PanguLayoutMode.CHART_DASHBOARD, PanguTypographyStyle.MONOSPACE_TERMINAL),
+    ORGANIC_SAGE("organic_sage", "Organic Sage", "Natural sage & linen tones, calm serif", PanguLayoutMode.BENTO_GRID, PanguTypographyStyle.EDITORIAL_SERIF),
+    LUXURY_OBSIDIAN("luxury_obsidian", "Luxury Obsidian", "Deepest black, metallic gold hairlines", PanguLayoutMode.COLLAPSING_HERO, PanguTypographyStyle.EDITORIAL_SERIF)
+}
+
+@Immutable
+data class PanguSurfaceTokens(
+    val backgroundGradient: List<Color>,
+    val cardSurface: Color,
+    val cardBorder: Color,
+    val borderWidth: Dp,
+    val cornerRadius: Dp,
+    val receivableAccent: Color,
+    val receivableContainer: Color,
+    val owedAccent: Color,
+    val owedContainer: Color
+)
+
+@Immutable
+data class ActiveThemeConfig(
+    val themePack: PanguThemePack = PanguThemePack.LIQUID_GLASS,
+    val layoutOverride: PanguLayoutMode? = null,
+    val typographyOverride: PanguTypographyStyle? = null,
+    val hapticsEnabled: Boolean = true
+) {
+    val effectiveLayout: PanguLayoutMode get() = layoutOverride ?: themePack.defaultLayout
+    val effectiveTypography: PanguTypographyStyle get() = typographyOverride ?: themePack.defaultTypography
+}
+
+val LocalPanguThemeConfig = staticCompositionLocalOf { ActiveThemeConfig() }
+val LocalPanguSurfaceTokens = staticCompositionLocalOf { resolveSurfaceTokens(PanguThemePack.LIQUID_GLASS) }
+
+fun resolveMaterialScheme(pack: PanguThemePack): ColorScheme = when (pack) {
+    PanguThemePack.LIQUID_GLASS -> lightColorScheme(
+        primary = Color(0xFF0A66C2), onPrimary = Color.White, primaryContainer = Color(0xFFD8E8FF),
+        secondary = Color(0xFF47607A), tertiary = Color(0xFFB55D1B),
+        background = Color(0xFFEFF5FC), surface = Color(0xFFF6FAFF),
+        surfaceContainerLow = Color(0xCCFFFFFF), surfaceContainerHigh = Color(0xE6F0F7FF)
+    )
+    PanguThemePack.CLEAN_LIGHT_BENTO -> lightColorScheme(
+        primary = Color(0xFF18181B), onPrimary = Color.White, primaryContainer = Color(0xFFE4E4E7),
+        secondary = Color(0xFF0F766E), tertiary = Color(0xFFC2410C),
+        background = Color(0xFFF8FAFC), surface = Color(0xFFFFFFFF),
+        surfaceContainerLow = Color(0xFFFFFFFF), surfaceContainerHigh = Color(0xFFF1F5F9)
+    )
+    PanguThemePack.NEO_BANK_DARK -> darkColorScheme(
+        primary = Color(0xFF38BDF8), onPrimary = Color(0xFF003549), primaryContainer = Color(0xFF004D68),
+        secondary = Color(0xFF34D399), tertiary = Color(0xFFFBBF24),
+        background = Color(0xFF0B1120), surface = Color(0xFF0F172A),
+        surfaceContainerLow = Color(0xFF162033), surfaceContainerHigh = Color(0xFF1E293B)
+    )
+    PanguThemePack.VIBRANT_GRADIENT -> lightColorScheme(
+        primary = Color(0xFF6D28D9), onPrimary = Color.White, primaryContainer = Color(0xFFEDE9FE),
+        secondary = Color(0xFFDB2777), tertiary = Color(0xFFEA580C),
+        background = Color(0xFFFDF2F8), surface = Color(0xFFFFFFFF),
+        surfaceContainerLow = Color(0xF2FFFFFF), surfaceContainerHigh = Color(0xFFF5F3FF)
+    )
+    PanguThemePack.SWISS_EDITORIAL -> lightColorScheme(
+        primary = Color(0xFFDC2626), onPrimary = Color.White, primaryContainer = Color(0xFFFEE2E2),
+        secondary = Color(0xFF171717), tertiary = Color(0xFF9A3412),
+        background = Color(0xFFFAF8F5), surface = Color(0xFFFAF8F5),
+        surfaceContainerLow = Color(0xFFFFFFFF), surfaceContainerHigh = Color(0xFFF3EFEA)
+    )
+    PanguThemePack.SOFT_PASTEL -> lightColorScheme(
+        primary = Color(0xFF5B7CFA), onPrimary = Color.White, primaryContainer = Color(0xFFE0E7FF),
+        secondary = Color(0xFF8B5CF6), tertiary = Color(0xFFD97706),
+        background = Color(0xFFFDF8F6), surface = Color(0xFFFFFBFA),
+        surfaceContainerLow = Color(0xFFF7F2F9), surfaceContainerHigh = Color(0xFFEEE8F6)
+    )
+    PanguThemePack.NEO_BRUTALIST -> lightColorScheme(
+        primary = Color(0xFF000000), onPrimary = Color(0xFFFFE500), primaryContainer = Color(0xFFFFE500),
+        secondary = Color(0xFF2563EB), tertiary = Color(0xFFFF5E5B),
+        background = Color(0xFFFFFBEB), surface = Color(0xFFFFFFFF),
+        surfaceContainerLow = Color(0xFFFFFFFF), surfaceContainerHigh = Color(0xFFFEF3C7)
+    )
+    PanguThemePack.CYBERPUNK_NEON -> darkColorScheme(
+        primary = Color(0xFF00F5D4), onPrimary = Color(0xFF00201C), primaryContainer = Color(0xFF003730),
+        secondary = Color(0xFFFF2A85), tertiary = Color(0xFFFEE440),
+        background = Color(0xFF090A10), surface = Color(0xFF0E101A),
+        surfaceContainerLow = Color(0xFF131624), surfaceContainerHigh = Color(0xFF1B2033)
+    )
+    PanguThemePack.ORGANIC_SAGE -> lightColorScheme(
+        primary = Color(0xFF2D6A4F), onPrimary = Color.White, primaryContainer = Color(0xFFD8F3DC),
+        secondary = Color(0xFF52796F), tertiary = Color(0xFFBC6C25),
+        background = Color(0xFFF4F7F2), surface = Color(0xFFFAFDF8),
+        surfaceContainerLow = Color(0xFFFFFFFF), surfaceContainerHigh = Color(0xFFE9F0E6)
+    )
+    PanguThemePack.LUXURY_OBSIDIAN -> darkColorScheme(
+        primary = Color(0xFFD4AF37), onPrimary = Color(0xFF1F1800), primaryContainer = Color(0xFF3D3000),
+        secondary = Color(0xFFA8A29E), tertiary = Color(0xFFE07A5F),
+        background = Color(0xFF070708), surface = Color(0xFF0E0E10),
+        surfaceContainerLow = Color(0xFF141417), surfaceContainerHigh = Color(0xFF1C1C21)
+    )
+}
+
+fun resolveSurfaceTokens(pack: PanguThemePack): PanguSurfaceTokens = when (pack) {
+    PanguThemePack.LIQUID_GLASS -> PanguSurfaceTokens(
+        listOf(Color(0xFFE3F0FF), Color(0xFFF4F8FD)), Color(0xCCFFFFFF), Color(0xFFFFFFFF),
+        1.dp, 22.dp, Color(0xFF0D7A5F), Color(0xFFD6F5EC), Color(0xFFB55D1B), Color(0xFFFFE5D1)
+    )
+    PanguThemePack.CLEAN_LIGHT_BENTO -> PanguSurfaceTokens(
+        listOf(Color(0xFFF8FAFC), Color(0xFFF8FAFC)), Color(0xFFFFFFFF), Color(0xFFE2E8F0),
+        1.dp, 18.dp, Color(0xFF0F766E), Color(0xFFCCFBF1), Color(0xFFC2410C), Color(0xFFFFEDD5)
+    )
+    PanguThemePack.NEO_BANK_DARK -> PanguSurfaceTokens(
+        listOf(Color(0xFF0B1120), Color(0xFF111C33)), Color(0xFF162033), Color(0xFF28354D),
+        1.dp, 20.dp, Color(0xFF34D399), Color(0xFF064E3B), Color(0xFFFBBF24), Color(0xFF451A03)
+    )
+    PanguThemePack.VIBRANT_GRADIENT -> PanguSurfaceTokens(
+        listOf(Color(0xFFEDE9FE), Color(0xFFFCE7F3)), Color(0xE6FFFFFF), Color(0xFFDDD6FE),
+        1.dp, 24.dp, Color(0xFF059669), Color(0xFFD1FAE5), Color(0xFFEA580C), Color(0xFFFFEDD5)
+    )
+    PanguThemePack.SWISS_EDITORIAL -> PanguSurfaceTokens(
+        listOf(Color(0xFFFAF8F5), Color(0xFFFAF8F5)), Color(0xFFFFFFFF), Color(0xFF262626),
+        1.dp, 4.dp, Color(0xFF15803D), Color(0xFFDCFCE7), Color(0xFFDC2626), Color(0xFFFEE2E2)
+    )
+    PanguThemePack.SOFT_PASTEL -> PanguSurfaceTokens(
+        listOf(Color(0xFFFDF8F6), Color(0xFFF3E8FF)), Color(0xFFF9F5FF), Color(0xFFE2D9F3),
+        1.dp, 26.dp, Color(0xFF0D9488), Color(0xFFCCFBF1), Color(0xFFD97706), Color(0xFFFEF3C7)
+    )
+    PanguThemePack.NEO_BRUTALIST -> PanguSurfaceTokens(
+        listOf(Color(0xFFFFFBEB), Color(0xFFFFFBEB)), Color(0xFFFFFFFF), Color(0xFF000000),
+        2.5.dp, 8.dp, Color(0xFF047857), Color(0xFFA7F3D0), Color(0xFFB91C1C), Color(0xFFFECACA)
+    )
+    PanguThemePack.CYBERPUNK_NEON -> PanguSurfaceTokens(
+        listOf(Color(0xFF090A10), Color(0xFF130F26)), Color(0xFF131624), Color(0x8000F5D4),
+        1.dp, 12.dp, Color(0xFF00F5D4), Color(0xFF003730), Color(0xFFFEE440), Color(0xFF3F3700)
+    )
+    PanguThemePack.ORGANIC_SAGE -> PanguSurfaceTokens(
+        listOf(Color(0xFFF4F7F2), Color(0xFFE9F0E6)), Color(0xFFFAFDF8), Color(0xFFCAD8C8),
+        1.dp, 22.dp, Color(0xFF2D6A4F), Color(0xFFD8F3DC), Color(0xFFBC6C25), Color(0xFFFAEDCD)
+    )
+    PanguThemePack.LUXURY_OBSIDIAN -> PanguSurfaceTokens(
+        listOf(Color(0xFF070708), Color(0xFF12110E)), Color(0xFF141417), Color(0x66D4AF37),
+        1.dp, 18.dp, Color(0xFFD4AF37), Color(0xFF3D3000), Color(0xFFE07A5F), Color(0xFF3E1910)
+    )
+}
+
+fun resolveTypography(style: PanguTypographyStyle): Typography {
+    val (headFamily, bodyFamily, spacing) = when (style) {
+        PanguTypographyStyle.GEOMETRIC_SANS -> Triple(FontFamily.SansSerif, FontFamily.SansSerif, 0.sp)
+        PanguTypographyStyle.EDITORIAL_SERIF -> Triple(FontFamily.Serif, FontFamily.SansSerif, 0.2.sp)
+        PanguTypographyStyle.CONDENSED_UPPERCASE -> Triple(FontFamily.SansSerif, FontFamily.SansSerif, 1.sp)
+        PanguTypographyStyle.MONOSPACE_TERMINAL -> Triple(FontFamily.Monospace, FontFamily.Monospace, 0.sp)
+        PanguTypographyStyle.ROUNDED_PLAYFUL -> Triple(FontFamily.Cursive, FontFamily.SansSerif, 0.1.sp)
+    }
+    return Typography(
+        headlineMedium = TextStyle(fontFamily = headFamily, fontWeight = FontWeight.Bold, fontSize = 26.sp, letterSpacing = spacing, fontFeatureSettings = "tnum"),
+        titleMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, fontFeatureSettings = "tnum"),
+        titleSmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, fontFeatureSettings = "tnum"),
+        bodyMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Normal, fontSize = 14.sp, fontFeatureSettings = "tnum"),
+        bodySmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, fontFeatureSettings = "tnum"),
+        labelMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, letterSpacing = spacing, fontFeatureSettings = "tnum"),
+        labelSmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = spacing, fontFeatureSettings = "tnum")
+    )
+}
+
+@Composable
+fun PanguAppTheme(
+    config: ActiveThemeConfig = ActiveThemeConfig(),
+    content: @Composable () -> Unit
+) {
+    CompositionLocalProvider(
+        LocalPanguThemeConfig provides config,
+        LocalPanguSurfaceTokens provides resolveSurfaceTokens(config.themePack)
+    ) {
+        MaterialTheme(
+            colorScheme = resolveMaterialScheme(config.themePack),
+            typography = resolveTypography(config.effectiveTypography),
+            content = content
+        )
+    }
+}
+
+
+================================================================================
+FILE: app/src/main/java/com/pangu/split/ui/screens/HomeAndLedgerComponents.kt
+================================================================================
+package com.pangu.split.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.pangu.split.domain.PaiseLedgerEngine
+import com.pangu.split.ui.theme.LocalPanguSurfaceTokens
+
+/**
+ * WExpenses-grade unified 3-zone ledger row used across Groups, Expenses, and Activity.
+ */
+@Composable
+fun UnifiedLedgerRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    amountPaise: Long,
+    statusLabel: String,
+    isReceivable: Boolean?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPanguSurfaceTokens.current
+    val badgeBg = when (isReceivable) {
+        true -> tokens.receivableContainer
+        false -> tokens.owedContainer
+        null -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val badgeFg = when (isReceivable) {
+        true -> tokens.receivableAccent
+        false -> tokens.owedAccent
+        null -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 68.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(tokens.cornerRadius),
+        color = tokens.cardSurface,
+        border = BorderStroke(tokens.borderWidth, tokens.cardBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Zone 1: Left 40.dp Rounded Icon Badge
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            // Zone 2: Center Title + Metadata
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Zone 3: Right Tabular Currency + Semantic Status Pill
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = PaiseLedgerEngine.formatInr(amountPaise),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    )
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeBg
+                ) {
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = badgeFg,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+================================================================================
+FILE: firestore.rules
+================================================================================
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /groups/{groupId} {
+      allow read: if isGroupMember(groupId);
+      allow create: if isSignedIn();
+      allow update: if isGroupMember(groupId);
+      allow delete: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /members/{memberId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isSignedIn() && (request.auth.uid == memberId || isGroupMember(groupId));
+        allow update: if isGroupMember(groupId);
+      }
+
+      match /expenses/{expenseId} {
+        allow read: if isGroupMember(groupId);
+        allow create, update, delete: if isGroupMember(groupId)
+          && request.resource.data.totalPaise is int
+          && request.resource.data.totalPaise > 0;
+      }
+
+      match /settlements/{settlementId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isGroupMember(groupId);
+        allow update: if isGroupMember(groupId);
+      }
+
+      match /messages/{messageId} {
+        allow read, create: if isGroupMember(groupId);
+      }
+
+      match /auditLogs/{logId} {
+        allow read, create: if isGroupMember(groupId);
+        allow update, delete: if false; // Immutable audit history
+      }
+    }
+  }
+}

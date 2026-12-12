@@ -1,0 +1,324 @@
+package com.example.data
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class AppLanguage(val displayName: String, val nativeLabel: String) {
+    EN("English", "English"),
+    TA("Tamil", "தமிழ்"),
+    TANGLISH("Tanglish", "Tanglish");
+
+    companion object {
+        fun fromRaw(raw: String?): AppLanguage =
+            entries.firstOrNull { it.name == raw } ?: EN
+    }
+}
+
+enum class CopyPersona(val displayName: String, val subtitle: String) {
+    FRIENDLY("Friendly Companion", "Warm, polite everyday reminders (Default)"),
+    POLITE_FORMAL("Polite Formal", "Courteous statement tone for colleagues"),
+    CASUAL_TAMIL("Casual Tanglish", "Friendly Chennai-style conversational nudges"),
+    DIRECT_PRO("Direct Accountant", "Crisp, clear ledger-first phrasing"),
+    WARM_FAMILY("Warm Family", "Gentle household & family check-ins"),
+    MINIMAL("Minimal Ledger", "Short single-line amount summary");
+
+    companion object {
+        fun fromRaw(raw: String?): CopyPersona =
+            entries.firstOrNull { it.name == raw } ?: FRIENDLY
+    }
+}
+
+enum class WalletType(val displayName: String) {
+    BANK("Bank"),
+    CASH("Cash"),
+    UPI("UPI Wallet"),
+    CREDIT_CARD("Credit Card");
+
+    companion object {
+        fun fromRaw(raw: String?): WalletType =
+            entries.firstOrNull { it.name == raw } ?: BANK
+    }
+}
+
+enum class EntryType(val enLabel: String, val taLabel: String, val tanglishLabel: String) {
+    CREDIT_VARAVU("Credit / Varavu", "வரவு", "Varavu"),
+    DEBIT_SELAVU("Debit / Selavu", "செலவு", "Selavu"),
+    CONTRA_OFFSET("Contra Offset", "எதிர் சமன்", "Contra Offset");
+
+    fun labelFor(language: AppLanguage): String = when (language) {
+        AppLanguage.EN -> enLabel
+        AppLanguage.TA -> taLabel
+        AppLanguage.TANGLISH -> tanglishLabel
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): EntryType =
+            entries.firstOrNull { it.name == raw } ?: DEBIT_SELAVU
+    }
+}
+
+enum class LedgerCategory(val displayName: String, val budgetEligible: Boolean = true) {
+    GROCERIES("Groceries", true),
+    UTILITIES("Utilities", true),
+    BROADBAND_MOBILE("Broadband / Mobile", true),
+    FUEL("Fuel", true),
+    DINING("Dining", true),
+    EMIS("EMIs", true),
+    SALARY_INCOME("Income / Varavu", false),
+    CONTRA_IOU("Contra / IOU", false),
+    OTHER("Other", true);
+
+    companion object {
+        fun fromRaw(raw: String?): LedgerCategory =
+            entries.firstOrNull { it.name == raw } ?: OTHER
+    }
+}
+
+enum class ContraDirection(val displayName: String) {
+    NONE("Cashbook Only"),
+    THEY_OWE_YOU("They owe you (Varavu)"),
+    YOU_OWE_THEM("You owe them (Selavu)"),
+    MUTUAL_OFFSET("Mutual Contra Offset");
+
+    companion object {
+        fun fromRaw(raw: String?): ContraDirection =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class SettlementStatus(val enLabel: String, val taLabel: String, val tanglishLabel: String) {
+    NONE("Recorded", "பதிவு", "Recorded"),
+    PAYMENT_REQUESTED("Payment requested", "கோரப்பட்டது", "Payment Requested"),
+    AWAITING_CONFIRMATION("Awaiting confirmation", "உறுதிப்பாடு நிலுவை", "Confirm Pending"),
+    SETTLED("Settled", "தீர்க்கப்பட்டது", "Settled");
+
+    fun labelFor(language: AppLanguage): String = when (language) {
+        AppLanguage.EN -> enLabel
+        AppLanguage.TA -> taLabel
+        AppLanguage.TANGLISH -> tanglishLabel
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): SettlementStatus =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class BillFrequency(val displayName: String) {
+    MONTHLY("Monthly"),
+    QUARTERLY("Quarterly"),
+    YEARLY("Yearly");
+
+    companion object {
+        fun fromRaw(raw: String?): BillFrequency =
+            entries.firstOrNull { it.name == raw } ?: MONTHLY
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val phone: String? = null,
+    val upiId: String? = null,
+    val language: String = AppLanguage.EN.name,
+    val persona: String = CopyPersona.FRIENDLY.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val languageEnum: AppLanguage get() = AppLanguage.fromRaw(language)
+    val personaEnum: CopyPersona get() = CopyPersona.fromRaw(persona)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AccountWallet(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val walletType: String = WalletType.BANK.name,
+    val openingBalancePaise: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val walletTypeEnum: WalletType get() = WalletType.fromRaw(walletType)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ContraContact(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val phone: String? = null,
+    val upiId: String? = null,
+    val note: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LedgerEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val entryType: String = EntryType.DEBIT_SELAVU.name,
+    val amountPaise: Long = 0L,
+    val category: String = LedgerCategory.OTHER.name,
+    val walletId: String = "",
+    val walletName: String = "",
+    val contactId: String? = null,
+    val contactName: String? = null,
+    val contraDirection: String = ContraDirection.NONE.name,
+    val settlementStatus: String = SettlementStatus.NONE.name,
+    val note: String? = null,
+    val entryDateMillis: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val entryTypeEnum: EntryType get() = EntryType.fromRaw(entryType)
+    val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
+    val contraDirectionEnum: ContraDirection get() = ContraDirection.fromRaw(contraDirection)
+    val settlementStatusEnum: SettlementStatus get() = SettlementStatus.fromRaw(settlementStatus)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class MonthlyBudget(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val category: String = LedgerCategory.GROCERIES.name,
+    val limitPaise: Long = 0L,
+    val alertThresholdPct: Int = 80,
+    val monthKey: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RecurringBill(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val category: String = LedgerCategory.UTILITIES.name,
+    val amountPaise: Long = 0L,
+    val dueDayOfMonth: Int = 1,
+    val walletId: String = "",
+    val walletName: String = "",
+    val payeeUpiId: String? = null,
+    val frequency: String = BillFrequency.MONTHLY.name,
+    val lastPaidMonthKey: String? = null,
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
+    val frequencyEnum: BillFrequency get() = BillFrequency.fromRaw(frequency)
+}
+
+enum class GroupType(val displayName: String) {
+    HOUSEHOLD("Household"),
+    TRIP("Trip"),
+    ROOMMATES("Roommates"),
+    FRIENDS("Friends"),
+    OTHER("Other");
+
+    companion object {
+        fun fromRaw(raw: String?): GroupType =
+            entries.firstOrNull { it.name == raw } ?: HOUSEHOLD
+    }
+}
+
+enum class GroupExpenseKind(val displayName: String) {
+    EXPENSE("Shared Expense"),
+    SETTLEMENT("Settlement");
+
+    companion object {
+        fun fromRaw(raw: String?): GroupExpenseKind =
+            entries.firstOrNull { it.name == raw } ?: EXPENSE
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SharedGroup(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val groupType: String = GroupType.HOUSEHOLD.name,
+    val description: String? = null,
+    val inviteCode: String = "",
+    val accessToken: String = "",
+    val createdBy: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val memberUpis: Map<String, String> = emptyMap(),
+    val archived: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val groupTypeEnum: GroupType get() = GroupType.fromRaw(groupType)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GroupInvite(
+    @DocumentId val id: String = "",
+    val groupId: String = "",
+    val groupName: String = "",
+    val groupType: String = GroupType.HOUSEHOLD.name,
+    val createdBy: String = "",
+    val creatorName: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val groupTypeEnum: GroupType get() = GroupType.fromRaw(groupType)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GroupExpense(
+    @DocumentId val id: String = "",
+    val groupId: String = "",
+    val accessToken: String = "",
+    val title: String = "",
+    val expenseKind: String = GroupExpenseKind.EXPENSE.name,
+    val amountPaise: Long = 0L,
+    val category: String = LedgerCategory.OTHER.name,
+    val paidByUid: String = "",
+    val paidByName: String = "",
+    val participantUids: List<String> = emptyList(),
+    val splitPaiseByUid: Map<String, Long> = emptyMap(),
+    val settlementStatus: String = SettlementStatus.NONE.name,
+    val note: String? = null,
+    val createdBy: String = "",
+    val expenseDateMillis: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val expenseKindEnum: GroupExpenseKind get() = GroupExpenseKind.fromRaw(expenseKind)
+    val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
+    val settlementStatusEnum: SettlementStatus get() = SettlementStatus.fromRaw(settlementStatus)
+}
+
+internal fun Map<String, Any?>.toFirestorePayload(): Map<String, Any> {
+    val result = LinkedHashMap<String, Any>()
+    for ((k, v) in this) {
+        if (v != null) {
+            result[k] = v
+        }
+    }
+    return result
+}
+
+internal fun serverTimestampValue(): Any = FieldValue.serverTimestamp()

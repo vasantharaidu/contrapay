@@ -1,0 +1,275 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user's ContraPay profile including +91 mobile number, UPI ID, language, and copy persona preference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "User display name (1..80 chars)." },
+        "phone": { "type": "string", "description": "Optional +91 mobile number (0..20 chars)." },
+        "upiId": { "type": "string", "description": "Optional UPI VPA such as name@upi (0..80 chars)." },
+        "language": { "type": "string", "enum": ["EN", "TA", "TANGLISH"], "description": "Preferred UI language." },
+        "persona": {
+          "type": "string",
+          "enum": ["FRIENDLY", "POLITE_FORMAL", "CASUAL_TAMIL", "DIRECT_PRO", "WARM_FAMILY", "MINIMAL"],
+          "description": "Local template AI Copy Persona."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "language", "persona", "createdAt", "updatedAt"]
+    },
+    "AccountWallet": {
+      "title": "AccountWallet",
+      "description": "Personal account wallet (Bank, Cash, UPI Wallet, Credit Card) with Long paise opening balance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "name": { "type": "string", "description": "Wallet display name (1..50 chars)." },
+        "walletType": { "type": "string", "enum": ["BANK", "CASH", "UPI", "CREDIT_CARD"], "description": "Account type." },
+        "openingBalancePaise": { "type": "integer", "description": "Opening balance in Long paise (100L == INR 1.00)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "name", "walletType", "openingBalancePaise", "createdAt", "updatedAt"]
+    },
+    "ContraContact": {
+      "title": "ContraContact",
+      "description": "Counterparty contact for mutual IOUs and Contra Net-Off calculations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "name": { "type": "string", "description": "Contact display name (1..60 chars)." },
+        "phone": { "type": "string", "description": "Optional +91 mobile number (0..20 chars)." },
+        "upiId": { "type": "string", "description": "Optional UPI ID (0..80 chars)." },
+        "note": { "type": "string", "description": "Optional contact note (0..160 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "name", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Double-entry cashbook or contra-offset ledger entry stored in Long paise.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "title": { "type": "string", "description": "Entry description (1..100 chars)." },
+        "entryType": { "type": "string", "enum": ["CREDIT_VARAVU", "DEBIT_SELAVU", "CONTRA_OFFSET"], "description": "Accounting entry type." },
+        "amountPaise": { "type": "integer", "description": "Positive Long paise amount (> 0)." },
+        "category": {
+          "type": "string",
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "SALARY_INCOME", "CONTRA_IOU", "OTHER"],
+          "description": "Ledger category."
+        },
+        "walletId": { "type": "string", "description": "Associated account wallet ID." },
+        "walletName": { "type": "string", "description": "Denormalized wallet name." },
+        "contactId": { "type": "string", "description": "Optional contra contact ID." },
+        "contactName": { "type": "string", "description": "Optional contra contact display name." },
+        "contraDirection": {
+          "type": "string",
+          "enum": ["NONE", "THEY_OWE_YOU", "YOU_OWE_THEM", "MUTUAL_OFFSET"],
+          "description": "IOU / Contra direction."
+        },
+        "settlementStatus": {
+          "type": "string",
+          "enum": ["NONE", "PAYMENT_REQUESTED", "AWAITING_CONFIRMATION", "SETTLED"],
+          "description": "Strict settlement lifecycle state."
+        },
+        "note": { "type": "string", "description": "Optional entry note (0..240 chars)." },
+        "entryDateMillis": { "type": "integer", "description": "Epoch milliseconds of the transaction date." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "entryType",
+        "amountPaise",
+        "category",
+        "walletId",
+        "walletName",
+        "contraDirection",
+        "settlementStatus",
+        "entryDateMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyBudget": {
+      "title": "MonthlyBudget",
+      "description": "Monthly category spending limit and threshold alert configuration in Long paise.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "category": {
+          "type": "string",
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "OTHER"],
+          "description": "Budget category."
+        },
+        "limitPaise": { "type": "integer", "description": "Monthly limit in positive Long paise." },
+        "alertThresholdPct": { "type": "integer", "description": "Safe warning threshold percentage (50..100)." },
+        "monthKey": { "type": "string", "description": "YYYY-MM month identifier." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "category", "limitPaise", "alertThresholdPct", "monthKey", "createdAt", "updatedAt"]
+    },
+    "RecurringBill": {
+      "title": "RecurringBill",
+      "description": "Recurring household bill or subscription with due day and payment tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "title": { "type": "string", "description": "Bill title (1..80 chars)." },
+        "category": {
+          "type": "string",
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "OTHER"],
+          "description": "Bill category."
+        },
+        "amountPaise": { "type": "integer", "description": "Bill amount in positive Long paise." },
+        "dueDayOfMonth": { "type": "integer", "description": "Day of month due (1..31)." },
+        "walletId": { "type": "string", "description": "Default wallet ID." },
+        "walletName": { "type": "string", "description": "Default wallet name." },
+        "payeeUpiId": { "type": "string", "description": "Optional payee UPI ID." },
+        "frequency": { "type": "string", "enum": ["MONTHLY", "QUARTERLY", "YEARLY"], "description": "Recurrence frequency." },
+        "lastPaidMonthKey": { "type": "string", "description": "Optional YYYY-MM string of last paid cycle." },
+        "active": { "type": "boolean", "description": "Whether the recurring bill is active." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "category",
+        "amountPaise",
+        "dueDayOfMonth",
+        "walletId",
+        "walletName",
+        "frequency",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedGroup": {
+      "title": "SharedGroup",
+      "description": "Multi-user shared household, trip, or roommate group with shareable invite code, vault access token, and soft-delete archive preserving all historical logs.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Group name (1..60 chars)." },
+        "groupType": { "type": "string", "enum": ["HOUSEHOLD", "TRIP", "ROOMMATES", "FRIENDS", "OTHER"], "description": "Group category." },
+        "description": { "type": "string", "description": "Optional description (0..160 chars)." },
+        "inviteCode": { "type": "string", "description": "6..12 uppercase alphanumeric invite code." },
+        "accessToken": { "type": "string", "description": "Cryptographic vault token (16..64 chars) readable only by group members for instant historical log access." },
+        "createdBy": { "type": "string", "description": "Creator Firebase Auth UID." },
+        "memberUids": { "type": "array", "description": "Bounded array (1..25) of active member UIDs." },
+        "memberNames": { "type": "object", "description": "Map of member UID to public display name." },
+        "memberUpis": { "type": "object", "description": "Map of member UID to optional UPI ID for settlements." },
+        "archived": { "type": "boolean", "description": "Soft-delete flag allowed only when memberUids.size == 1; preserves all logs for future rejoins." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["name", "groupType", "inviteCode", "accessToken", "createdBy", "memberUids", "memberNames", "memberUpis", "archived", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Invite code lookup record allowing signed-in users with the exact invite code to join or rejoin a SharedGroup.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "description": "Target SharedGroup document ID." },
+        "groupName": { "type": "string", "description": "Group display name." },
+        "groupType": { "type": "string", "enum": ["HOUSEHOLD", "TRIP", "ROOMMATES", "FRIENDS", "OTHER"], "description": "Group category." },
+        "createdBy": { "type": "string", "description": "Creator UID." },
+        "creatorName": { "type": "string", "description": "Creator public display name." },
+        "active": { "type": "boolean", "description": "Whether this invite code accepts new or returning members." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["groupId", "groupName", "groupType", "createdBy", "creatorName", "active", "createdAt", "updatedAt"]
+    },
+    "GroupExpense": {
+      "title": "GroupExpense",
+      "description": "Shared group expense or settlement request stored in Long paise under the group's vault path so any joining member immediately sees all historical logs and can edit/modify/delete.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "description": "Parent SharedGroup ID." },
+        "accessToken": { "type": "string", "description": "Parent group's vault access token matching path." },
+        "title": { "type": "string", "description": "Expense or settlement description (1..100 chars)." },
+        "expenseKind": { "type": "string", "enum": ["EXPENSE", "SETTLEMENT"], "description": "Whether this is a shared expense or a settlement request/confirmation." },
+        "amountPaise": { "type": "integer", "description": "Positive Long paise amount (> 0)." },
+        "category": {
+          "type": "string",
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "SALARY_INCOME", "CONTRA_IOU", "OTHER"],
+          "description": "Expense category."
+        },
+        "paidByUid": { "type": "string", "description": "UID of the member who paid." },
+        "paidByName": { "type": "string", "description": "Display name of payer." },
+        "participantUids": { "type": "array", "description": "Bounded array (1..25) of participating member UIDs." },
+        "splitPaiseByUid": { "type": "object", "description": "Map of participant UID to exact Long paise share." },
+        "settlementStatus": { "type": "string", "enum": ["NONE", "AWAITING_CONFIRMATION", "SETTLED"], "description": "Settlement verification state." },
+        "note": { "type": "string", "description": "Optional note (0..240 chars)." },
+        "createdBy": { "type": "string", "description": "UID of member who logged the expense." },
+        "expenseDateMillis": { "type": "integer", "description": "Epoch milliseconds of expense date." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "groupId",
+        "accessToken",
+        "title",
+        "expenseKind",
+        "amountPaise",
+        "category",
+        "paidByUid",
+        "paidByName",
+        "participantUids",
+        "splitPaiseByUid",
+        "settlementStatus",
+        "createdBy",
+        "expenseDateMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences document owned exclusively by userId."
+    },
+    "/users/{userId}/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/AccountWallet" },
+      "description": "User's account wallets (Bank, Cash, UPI Wallet, Credit Card)."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/ContraContact" },
+      "description": "User's counterparty contacts for mutual IOU and Contra Net-Off ledgers."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "User's double-entry cashbook and contra-offset records."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/MonthlyBudget" },
+      "description": "User's monthly category budgets."
+    },
+    "/users/{userId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/RecurringBill" },
+      "description": "User's recurring household bills and subscriptions."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/SharedGroup" },
+      "description": "Multi-user shared groups accessible only to members in memberUids; soft-deleted only when 1 member remains so logs persist."
+    },
+    "/groupInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Direct single-doc invite code registry (no listing allowed) linking shareable invite codes to SharedGroups."
+    },
+    "/groups/{groupId}/vaults/{accessToken}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/GroupExpense" },
+      "description": "Shared group expenses and settlement requests stored under the group's secret vault token so any joining member sees all historical logs immediately."
+    }
+  }
+}

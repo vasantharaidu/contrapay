@@ -1,0 +1,6 @@
+{
+  "name": "ContraPay",
+  "description": "Personal and household accounting cashbook, recurring bill manager, and contra-balance settlement tracker with paise-exact INR arithmetic, UPI/WhatsApp settlements, and 10 unified theme packs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

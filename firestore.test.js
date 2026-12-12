@@ -1,0 +1,438 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_uid_101";
+const BOB_UID = "bob_uid_202";
+const CHARLIE_UID = "charlie_uid_303";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+const pastDate = () => new Date(Date.now() - 2000);
+const futureDate = () => new Date(Date.now() + 120000);
+
+test("Unauthenticated user: denied across all ContraPay collections including groups & invites", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("wallets").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("entries").get());
+  await assertFails(unauthDb.collection("groups").doc("grp_1").get());
+  await assertFails(unauthDb.collection("groupInvites").doc("CP7K9M").get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Unauth",
+      language: "EN",
+      persona: "FRIENDLY",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+});
+
+test("UserProfile: owner create/update succeeds; cross-user & ghost field denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Vasanth",
+      phone: "+91 9876543210",
+      upiId: "vasanth@okaxis",
+      language: "EN",
+      persona: "FRIENDLY",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      language: "TANGLISH",
+      persona: "CASUAL_TAMIL",
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Hijacked",
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Future",
+      updatedAt: futureDate(),
+    })
+  );
+});
+
+test("Wallets & Contacts: Kotlin-aligned CRUD succeeds; cross-user denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wallets").doc("wallet_bank").set({
+      userId: ALICE_UID,
+      name: "HDFC Bank",
+      walletType: "BANK",
+      openingBalancePaise: 2500000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("wallets").get());
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("contacts").doc("contact_arjun").set({
+      userId: ALICE_UID,
+      name: "Arjun",
+      phone: "9876543210",
+      upiId: "arjun@okicici",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("contacts").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("wallets").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("contacts").doc("contact_arjun").get());
+});
+
+test("LedgerEntries: paise-exact entries, settlement transition, terminal SETTLED lock", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_1").set({
+      userId: ALICE_UID,
+      title: "Groceries split with Arjun",
+      entryType: "DEBIT_SELAVU",
+      amountPaise: 120000,
+      category: "CONTRA_IOU",
+      walletId: "wallet_bank",
+      walletName: "HDFC Bank",
+      contactId: "contact_arjun",
+      contactName: "Arjun",
+      contraDirection: "YOU_OWE_THEM",
+      settlementStatus: "AWAITING_CONFIRMATION",
+      note: "UPI link opened",
+      entryDateMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("entries").get());
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_1").update({
+      settlementStatus: "SETTLED",
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_1").update({
+      settlementStatus: "AWAITING_CONFIRMATION",
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_zero").set({
+      userId: ALICE_UID,
+      title: "Zero",
+      entryType: "DEBIT_SELAVU",
+      amountPaise: 0,
+      category: "OTHER",
+      walletId: "wallet_bank",
+      walletName: "HDFC Bank",
+      contraDirection: "NONE",
+      settlementStatus: "NONE",
+      entryDateMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});
+
+test("Budgets & RecurringBills: valid payloads & partial updates succeed; invalid bounds fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("budget_groceries").set({
+      userId: ALICE_UID,
+      category: "GROCERIES",
+      limitPaise: 800000,
+      alertThresholdPct: 80,
+      monthKey: "2026-12",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_broadband").set({
+      userId: ALICE_UID,
+      title: "ACT Fibernet",
+      category: "BROADBAND_MOBILE",
+      amountPaise: 117900,
+      dueDayOfMonth: 15,
+      walletId: "wallet_upi",
+      walletName: "UPI Wallet",
+      payeeUpiId: "actfibernet@icici",
+      frequency: "MONTHLY",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_bad").set({
+      userId: ALICE_UID,
+      title: "Invalid Day",
+      category: "UTILITIES",
+      amountPaise: 50000,
+      dueDayOfMonth: 32,
+      walletId: "wallet_upi",
+      walletName: "UPI Wallet",
+      frequency: "MONTHLY",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});
+
+test("SharedGroups & GroupInvites: single-member archive preserves logs, joining/rejoining sees all logs, any member edits/deletes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const created = pastDate();
+  const VAULT_TOKEN = "vlt_9k2m7p4x8q3n5r1w6z";
+
+  // 1. Atomic batch: Alice creates SharedGroup + GroupInvite
+  const batch = aliceDb.batch();
+  const groupRef = aliceDb.collection("groups").doc("grp_chennai");
+  const inviteRef = aliceDb.collection("groupInvites").doc("CP7K9M");
+
+  batch.set(groupRef, {
+    name: "Chennai Flatmates",
+    groupType: "ROOMMATES",
+    description: "Monthly rent, EB, and groceries",
+    inviteCode: "CP7K9M",
+    accessToken: VAULT_TOKEN,
+    createdBy: ALICE_UID,
+    memberUids: [ALICE_UID],
+    memberNames: { [ALICE_UID]: "Vasanth" },
+    memberUpis: { [ALICE_UID]: "vasanth@okaxis" },
+    archived: false,
+    createdAt: created,
+    updatedAt: created,
+  });
+
+  batch.set(inviteRef, {
+    groupId: "grp_chennai",
+    groupName: "Chennai Flatmates",
+    groupType: "ROOMMATES",
+    createdBy: ALICE_UID,
+    creatorName: "Vasanth",
+    active: true,
+    createdAt: created,
+    updatedAt: created,
+  });
+
+  await assertSucceeds(batch.commit());
+
+  // 2. Alice logs an expense BEFORE Bob joins
+  const aliceExpCol = aliceDb
+    .collection("groups")
+    .doc("grp_chennai")
+    .collection("vaults")
+    .doc(VAULT_TOKEN)
+    .collection("expenses");
+
+  await assertSucceeds(
+    aliceExpCol.doc("exp_old_1").set({
+      groupId: "grp_chennai",
+      accessToken: VAULT_TOKEN,
+      title: "Advance House Deposit",
+      expenseKind: "EXPENSE",
+      amountPaise: 500000,
+      category: "UTILITIES",
+      paidByUid: ALICE_UID,
+      paidByName: "Vasanth",
+      participantUids: [ALICE_UID],
+      splitPaiseByUid: { [ALICE_UID]: 500000 },
+      settlementStatus: "NONE",
+      createdBy: ALICE_UID,
+      expenseDateMillis: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // 3. Alice (sole member) soft-deletes / archives the group -> SUCCEEDS while preserving all data!
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_chennai").update({
+      archived: true,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Hard delete of group is strictly forbidden (preserves historical logs)
+  await assertFails(aliceDb.collection("groups").doc("grp_chennai").delete());
+
+  // 4. Listing /groupInvites is forbidden; Bob looks up exact code & joins archived group (un-archives automatically!)
+  await assertFails(bobDb.collection("groupInvites").get());
+  await assertFails(bobDb.collection("groups").doc("grp_chennai").get());
+  await assertSucceeds(bobDb.collection("groupInvites").doc("CP7K9M").get());
+
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_chennai").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Vasanth", [BOB_UID]: "Arjun" },
+      memberUpis: { [ALICE_UID]: "vasanth@okaxis", [BOB_UID]: "arjun@okicici" },
+      archived: false,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // 5. Bob IMMEDIATELY reads ALL historical logs created BEFORE he joined!
+  const bobExpCol = bobDb
+    .collection("groups")
+    .doc("grp_chennai")
+    .collection("vaults")
+    .doc(VAULT_TOKEN)
+    .collection("expenses");
+  await assertSucceeds(bobExpCol.where("accessToken", "==", VAULT_TOKEN).get());
+  await assertSucceeds(bobExpCol.doc("exp_old_1").get());
+
+  // 6. Now that group has 2 members, NEITHER Alice NOR Bob can archive/delete the group!
+  await assertFails(
+    aliceDb.collection("groups").doc("grp_chennai").update({
+      archived: true,
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("groups").doc("grp_chennai").update({
+      archived: true,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // 7. Any member (Bob) can edit, modify, AND delete Alice's expense!
+  await assertSucceeds(
+    bobExpCol.doc("exp_old_1").update({
+      title: "Advance House Deposit (Split 2 Ways)",
+      participantUids: [ALICE_UID, BOB_UID],
+      splitPaiseByUid: { [ALICE_UID]: 250000, [BOB_UID]: 250000 },
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Bob logs a Settlement Request (AWAITING_CONFIRMATION) and Alice confirms it SETTLED
+  await assertSucceeds(
+    bobExpCol.doc("settle_req_1").set({
+      groupId: "grp_chennai",
+      accessToken: VAULT_TOKEN,
+      title: "Arjun paid Vasanth (Settlement Request)",
+      expenseKind: "SETTLEMENT",
+      amountPaise: 250000,
+      category: "CONTRA_IOU",
+      paidByUid: BOB_UID,
+      paidByName: "Arjun",
+      participantUids: [ALICE_UID],
+      splitPaiseByUid: { [ALICE_UID]: 250000 },
+      settlementStatus: "AWAITING_CONFIRMATION",
+      note: "UPI transfer sent — please confirm",
+      createdBy: BOB_UID,
+      expenseDateMillis: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceExpCol.doc("settle_req_1").update({
+      settlementStatus: "SETTLED",
+      note: "Confirmed received",
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Bob deletes an expense
+  await assertSucceeds(bobExpCol.doc("exp_old_1").delete());
+
+  // 8. Outsider Charlie is strictly denied reading group or expenses
+  await assertFails(charlieDb.collection("groups").doc("grp_chennai").get());
+  await assertFails(
+    charlieDb
+      .collection("groups")
+      .doc("grp_chennai")
+      .collection("vaults")
+      .doc(VAULT_TOKEN)
+      .collection("expenses")
+      .doc("settle_req_1")
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("groups")
+      .doc("grp_chennai")
+      .collection("vaults")
+      .doc("wrong_token_12345678")
+      .collection("expenses")
+      .get()
+  );
+});

@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">ContraPay</string>
+
+    <!-- Navigation Tabs: English / Tamil / Tanglish -->
+    <string name="nav_ledger_en">Ledger</string>
+    <string name="nav_ledger_ta">கணக்கு</string>
+    <string name="nav_ledger_tanglish">Kanakku</string>
+
+    <string name="nav_contra_en">Contra</string>
+    <string name="nav_contra_ta">எதிர்க்கணக்கு</string>
+    <string name="nav_contra_tanglish">Contra</string>
+
+    <string name="nav_bills_en">Bills</string>
+    <string name="nav_bills_ta">பில்கள்</string>
+    <string name="nav_bills_tanglish">Bills &amp; Budget</string>
+
+    <string name="nav_profile_en">Studio</string>
+    <string name="nav_profile_ta">சுயவிவரம்</string>
+    <string name="nav_profile_tanglish">Profile</string>
+
+    <!-- Hero & Balances -->
+    <string name="hero_net_worth_en">Net Cash Position</string>
+    <string name="hero_net_worth_ta">நிகர இருப்பு</string>
+    <string name="hero_net_worth_tanglish">Net Cash Balance</string>
+
+    <string name="label_varavu_en">Credit / Varavu</string>
+    <string name="label_varavu_ta">வரவு (Credit)</string>
+    <string name="label_varavu_tanglish">Varavu (Credit)</string>
+
+    <string name="label_selavu_en">Debit / Selavu</string>
+    <string name="label_selavu_ta">செலவு (Debit)</string>
+    <string name="label_selavu_tanglish">Selavu (Debit)</string>
+
+    <string name="label_contra_offset_en">Contra Offset</string>
+    <string name="label_contra_offset_ta">எதிர் சமன்</string>
+    <string name="label_contra_offset_tanglish">Contra Offset</string>
+
+    <string name="label_receivables_en">Receivables (Varavu)</string>
+    <string name="label_receivables_ta">வரவேண்டியது (வரவு)</string>
+    <string name="label_receivables_tanglish">Vara Vendiyathu</string>
+
+    <string name="label_payables_en">Payables (Selavu)</string>
+    <string name="label_payables_ta">கொடுக்கவேண்டியது (செலவு)</string>
+    <string name="label_payables_tanglish">Kodukka Vendiyathu</string>
+
+    <!-- Actions -->
+    <string name="action_record_entry_en">Record Entry</string>
+    <string name="action_record_entry_ta">பதிவு சேர்</string>
+    <string name="action_record_entry_tanglish">Entry Podu</string>
+
+    <string name="action_contra_settle_en">Contra Settle</string>
+    <string name="action_contra_settle_ta">சமன் செய்</string>
+    <string name="action_contra_settle_tanglish">Contra Settle</string>
+
+    <!-- Status Pills -->
+    <string name="status_payment_requested_en">Payment requested</string>
+    <string name="status_payment_requested_ta">கட்டணம் கோரப்பட்டது</string>
+    <string name="status_payment_requested_tanglish">Payment Requested</string>
+
+    <string name="status_awaiting_en">Awaiting confirmation</string>
+    <string name="status_awaiting_ta">உறுதிப்பாடு நிலுவை</string>
+    <string name="status_awaiting_tanglish">Confirm Pending</string>
+
+    <string name="status_settled_en">Settled</string>
+    <string name="status_settled_ta">தீர்க்கப்பட்டது</string>
+    <string name="status_settled_tanglish">Settled Aachu</string>
+
+    <!-- Auth -->
+    <string name="auth_title">ContraPay</string>
+    <string name="auth_subtitle">Paise-exact household cashbook, recurring bills &amp; mutual contra netting.</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_offline_note">Encrypted cloud sync with offline Firestore ledger cache.</string>
+</resources>

@@ -1,0 +1,668 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AccountWallet
+import com.example.data.AppLanguage
+import com.example.data.BillFrequency
+import com.example.data.ContraContact
+import com.example.data.ContraDirection
+import com.example.data.ContraPayRepository
+import com.example.data.CopyPersona
+import com.example.data.EntryType
+import com.example.data.GroupExpense
+import com.example.data.GroupExpenseKind
+import com.example.data.GroupType
+import com.example.data.LedgerCategory
+import com.example.data.LedgerEntry
+import com.example.data.MonthlyBudget
+import com.example.data.RecurringBill
+import com.example.data.SettlementStatus
+import com.example.data.SharedGroup
+import com.example.data.ThemePreferencesStore
+import com.example.data.UserProfile
+import com.example.data.WalletType
+import com.example.domain.ContactContraSummary
+import com.example.domain.ContraPaiseEngine
+import com.example.domain.NetPositionSummary
+import com.example.domain.WalletBalanceSummary
+import com.example.ui.theme.ActiveThemeConfig
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+data class CategoryBudgetProgress(
+    val budget: MonthlyBudget,
+    val spentPaise: Long
+) {
+    val percentUsed: Int
+        get() = if (budget.limitPaise <= 0L) 0
+        else ((spentPaise * 100L) / budget.limitPaise).toInt().coerceAtLeast(0)
+}
+
+data class ContraDashboardData(
+    val profile: UserProfile?,
+    val wallets: List<WalletBalanceSummary>,
+    val contacts: List<ContraContact>,
+    val contraSummaries: List<ContactContraSummary>,
+    val entries: List<LedgerEntry>,
+    val budgets: List<CategoryBudgetProgress>,
+    val bills: List<RecurringBill>,
+    val groups: List<SharedGroup>,
+    val archivedGroups: List<SharedGroup>,
+    val netPosition: NetPositionSummary,
+    val currentMonthKey: String
+)
+
+class ContraPayViewModel(
+    private val repository: ContraPayRepository,
+    private val themeStore: ThemePreferencesStore,
+    val currentUserId: String,
+    private val defaultDisplayName: String
+) : ViewModel() {
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _selectedGroupId = MutableStateFlow<String?>(null)
+    val selectedGroupId: StateFlow<String?> = _selectedGroupId.asStateFlow()
+
+    val themeConfig: StateFlow<ActiveThemeConfig> = themeStore.themeConfigFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = ActiveThemeConfig()
+        )
+
+    private val currentMonthStartMillis: Long
+    val currentMonthKey: String
+
+    init {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        currentMonthStartMillis = cal.timeInMillis
+        currentMonthKey = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+
+        viewModelScope.launch {
+            repository.ensureUserInitialized(currentUserId, defaultDisplayName)
+                .onFailure { e ->
+                    Log.w(TAG, "Starter setup warning: ${e.message}")
+                }
+        }
+    }
+
+    private data class CoreCollections(
+        val profile: UserProfile?,
+        val wallets: List<AccountWallet>,
+        val contacts: List<ContraContact>,
+        val entries: List<LedgerEntry>
+    )
+
+    private val coreFlow = combine(
+        repository.observeProfile(currentUserId),
+        repository.observeWallets(currentUserId),
+        repository.observeContacts(currentUserId),
+        repository.observeEntries(currentUserId)
+    ) { profile, wallets, contacts, entries ->
+        CoreCollections(profile, wallets, contacts, entries)
+    }
+
+    private val allGroupsFlow = repository.observeGroups(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Groups sync warning: ${error.message}")
+            emit(emptyList())
+        }
+
+    val dashboardState: StateFlow<UiState<ContraDashboardData>> = combine(
+        coreFlow,
+        repository.observeBudgets(currentUserId),
+        repository.observeBills(currentUserId),
+        allGroupsFlow
+    ) { core, budgets, bills, allGroups ->
+        val walletSummaries = ContraPaiseEngine.computeWalletBalances(core.wallets, core.entries)
+        val contraSummaries = ContraPaiseEngine.computeContraSummaries(core.contacts, core.entries)
+        val netPosition = ContraPaiseEngine.computeNetPosition(
+            walletSummaries = walletSummaries,
+            contraSummaries = contraSummaries,
+            entries = core.entries,
+            currentMonthStartMillis = currentMonthStartMillis
+        )
+
+        val monthSpentByCategory = core.entries
+            .filter { it.entryDateMillis >= currentMonthStartMillis && it.entryTypeEnum == EntryType.DEBIT_SELAVU }
+            .groupBy { it.category }
+            .mapValues { (_, list) -> list.sumOf { it.amountPaise } }
+
+        val budgetProgress = budgets
+            .filter { it.monthKey == currentMonthKey }
+            .map { b ->
+                CategoryBudgetProgress(
+                    budget = b,
+                    spentPaise = monthSpentByCategory[b.category] ?: 0L
+                )
+            }
+            .sortedByDescending { it.percentUsed }
+
+        val activeGroups = allGroups.filter { !it.archived }
+        val archivedGroups = allGroups.filter { it.archived }
+
+        UiState.Success(
+            ContraDashboardData(
+                profile = core.profile,
+                wallets = walletSummaries,
+                contacts = core.contacts,
+                contraSummaries = contraSummaries,
+                entries = core.entries,
+                budgets = budgetProgress,
+                bills = bills,
+                groups = activeGroups,
+                archivedGroups = archivedGroups,
+                netPosition = netPosition,
+                currentMonthKey = currentMonthKey
+            )
+        ) as UiState<ContraDashboardData>
+    }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing ContraPay ledger", rootError)
+            emit(UiState.Error(rootError.message ?: "Failed to sync ContraPay ledger"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedGroupExpenses: StateFlow<List<GroupExpense>> = combine(
+        _selectedGroupId,
+        dashboardState.map { state ->
+            val data = (state as? UiState.Success)?.data
+            (data?.groups.orEmpty() + data?.archivedGroups.orEmpty())
+        }
+    ) { groupId, groups ->
+        groups.firstOrNull { it.id == groupId }
+    }
+        .distinctUntilChanged { old, new -> old?.id == new?.id && old?.accessToken == new?.accessToken }
+        .flatMapLatest { group ->
+            if (group == null || group.accessToken.isBlank()) {
+                flowOf(emptyList())
+            } else {
+                repository.observeGroupExpenses(currentUserId, group)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Group expenses sync warning: ${error.message}")
+                        emit(emptyList())
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun showMessage(message: String) {
+        _toastMessage.value = message
+    }
+
+    fun applyThemeConfig(config: ActiveThemeConfig) {
+        viewModelScope.launch {
+            themeStore.saveThemeConfig(config)
+            val currentProfile = (dashboardState.value as? UiState.Success)?.data?.profile
+            if (currentProfile != null && (currentProfile.languageEnum != config.language || currentProfile.personaEnum != config.copyPersona)) {
+                repository.saveProfile(
+                    userId = currentUserId,
+                    displayName = currentProfile.displayName.ifBlank { defaultDisplayName },
+                    phone = currentProfile.phone,
+                    upiId = currentProfile.upiId,
+                    language = config.language,
+                    persona = config.copyPersona
+                )
+            }
+            _toastMessage.value = "Applied ${config.themePack.displayName} theme"
+        }
+    }
+
+    fun resetThemeConfig() {
+        viewModelScope.launch {
+            themeStore.resetToDefaults()
+            _toastMessage.value = "Reset to Liquid Glass defaults"
+        }
+    }
+
+    fun saveProfile(
+        displayName: String,
+        phone: String?,
+        upiId: String?,
+        language: AppLanguage,
+        persona: CopyPersona
+    ) {
+        viewModelScope.launch {
+            repository.saveProfile(currentUserId, displayName, phone, upiId, language, persona)
+                .onSuccess {
+                    themeStore.saveThemeConfig(themeConfig.value.copy(language = language, copyPersona = persona))
+                    _toastMessage.value = "Profile saved"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save profile" }
+        }
+    }
+
+    fun upsertWallet(walletId: String?, name: String, walletType: WalletType, openingBalancePaise: Long) {
+        viewModelScope.launch {
+            repository.upsertWallet(currentUserId, walletId, name, walletType, openingBalancePaise)
+                .onSuccess { _toastMessage.value = "Wallet saved" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save wallet" }
+        }
+    }
+
+    fun upsertContact(contactId: String?, name: String, phone: String?, upiId: String?, note: String?) {
+        viewModelScope.launch {
+            repository.upsertContact(currentUserId, contactId, name, phone, upiId, note)
+                .onSuccess { _toastMessage.value = "Contact saved" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save contact" }
+        }
+    }
+
+    fun deleteContact(contactId: String) {
+        viewModelScope.launch {
+            repository.deleteContact(currentUserId, contactId)
+                .onSuccess { _toastMessage.value = "Contact removed" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to delete contact" }
+        }
+    }
+
+    fun saveEntry(
+        existingEntryId: String?,
+        title: String,
+        entryType: EntryType,
+        amountPaise: Long,
+        category: LedgerCategory,
+        wallet: AccountWallet,
+        contact: ContraContact?,
+        contraDirection: ContraDirection,
+        settlementStatus: SettlementStatus,
+        note: String?,
+        entryDateMillis: Long
+    ) {
+        viewModelScope.launch {
+            val result = if (existingEntryId.isNullOrBlank()) {
+                repository.addEntry(
+                    userId = currentUserId,
+                    title = title,
+                    entryType = entryType,
+                    amountPaise = amountPaise,
+                    category = category,
+                    walletId = wallet.id,
+                    walletName = wallet.name,
+                    contactId = contact?.id,
+                    contactName = contact?.name,
+                    contraDirection = contraDirection,
+                    settlementStatus = settlementStatus,
+                    note = note,
+                    entryDateMillis = entryDateMillis
+                )
+            } else {
+                repository.updateEntry(
+                    userId = currentUserId,
+                    entryId = existingEntryId,
+                    title = title,
+                    entryType = entryType,
+                    amountPaise = amountPaise,
+                    category = category,
+                    walletId = wallet.id,
+                    walletName = wallet.name,
+                    contactId = contact?.id,
+                    contactName = contact?.name,
+                    contraDirection = contraDirection,
+                    settlementStatus = settlementStatus,
+                    note = note,
+                    entryDateMillis = entryDateMillis
+                )
+            }
+            result
+                .onSuccess { _toastMessage.value = if (existingEntryId == null) "Entry recorded" else "Entry updated" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save entry" }
+        }
+    }
+
+    fun deleteEntry(entryId: String) {
+        viewModelScope.launch {
+            repository.deleteEntry(currentUserId, entryId)
+                .onSuccess { _toastMessage.value = "Entry deleted" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to delete entry" }
+        }
+    }
+
+    fun markAwaitingConfirmation(entryIds: List<String>, note: String) {
+        viewModelScope.launch {
+            repository.markEntriesAwaitingConfirmation(currentUserId, entryIds, note)
+                .onSuccess { _toastMessage.value = "Marked Awaiting confirmation — confirm once payment succeeds" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not update status" }
+        }
+    }
+
+    fun confirmSettlement(
+        summary: ContactContraSummary,
+        wallet: AccountWallet
+    ) {
+        viewModelScope.launch {
+            repository.confirmSettlementSettled(
+                userId = currentUserId,
+                contact = summary.contact,
+                entryIdsToSettle = summary.pendingEntryIds,
+                netAmountPaise = kotlin.math.abs(summary.netBalancePaise),
+                isReceivingMoney = summary.netBalancePaise > 0L,
+                wallet = wallet
+            )
+                .onSuccess { _toastMessage.value = "Settlement confirmed for ${summary.contact.name}" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Settlement confirmation failed" }
+        }
+    }
+
+    fun executeContraNetOff(summary: ContactContraSummary, wallet: AccountWallet) {
+        viewModelScope.launch {
+            repository.executeContraNetOff(
+                userId = currentUserId,
+                contact = summary.contact,
+                entryIdsToOffset = summary.pendingEntryIds,
+                contraOffsetPaise = summary.contraOffsetPaise,
+                residualNetPaise = summary.netBalancePaise,
+                wallet = wallet
+            )
+                .onSuccess {
+                    _toastMessage.value = "Contra Net-Off verified: ${ContraPaiseEngine.formatInr(summary.contraOffsetPaise)} offset"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Contra Net-Off failed" }
+        }
+    }
+
+    fun upsertBudget(budgetId: String?, category: LedgerCategory, limitPaise: Long, alertThresholdPct: Int) {
+        viewModelScope.launch {
+            repository.upsertBudget(currentUserId, budgetId, category, limitPaise, alertThresholdPct, currentMonthKey)
+                .onSuccess { _toastMessage.value = "Budget updated for ${category.displayName}" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save budget" }
+        }
+    }
+
+    fun deleteBudget(budgetId: String) {
+        viewModelScope.launch {
+            repository.deleteBudget(currentUserId, budgetId)
+                .onSuccess { _toastMessage.value = "Budget removed" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to remove budget" }
+        }
+    }
+
+    fun upsertBill(
+        billId: String?,
+        title: String,
+        category: LedgerCategory,
+        amountPaise: Long,
+        dueDayOfMonth: Int,
+        wallet: AccountWallet,
+        payeeUpiId: String?,
+        frequency: BillFrequency,
+        active: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.upsertBill(
+                userId = currentUserId,
+                billId = billId,
+                title = title,
+                category = category,
+                amountPaise = amountPaise,
+                dueDayOfMonth = dueDayOfMonth,
+                walletId = wallet.id,
+                walletName = wallet.name,
+                payeeUpiId = payeeUpiId,
+                frequency = frequency,
+                active = active
+            )
+                .onSuccess { _toastMessage.value = "Recurring bill saved" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save bill" }
+        }
+    }
+
+    fun markBillPaid(bill: RecurringBill) {
+        viewModelScope.launch {
+            repository.markBillPaidForMonth(currentUserId, bill, currentMonthKey)
+                .onSuccess { _toastMessage.value = "${bill.title} recorded as paid" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to mark bill paid" }
+        }
+    }
+
+    fun deleteBill(billId: String) {
+        viewModelScope.launch {
+            repository.deleteBill(currentUserId, billId)
+                .onSuccess { _toastMessage.value = "Bill deleted" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to delete bill" }
+        }
+    }
+
+    // ==================== GROUPS & INVITES ACTIONS ====================
+
+    fun selectGroup(groupId: String?) {
+        _selectedGroupId.value = groupId
+    }
+
+    fun createGroup(name: String, groupType: GroupType, description: String?) {
+        viewModelScope.launch {
+            val profile = (dashboardState.value as? UiState.Success)?.data?.profile
+            val creatorName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+            repository.createGroupWithInvite(
+                userId = currentUserId,
+                name = name,
+                groupType = groupType,
+                description = description,
+                creatorName = creatorName,
+                creatorUpiId = profile?.upiId
+            )
+                .onSuccess { created ->
+                    _selectedGroupId.value = created.id
+                    _toastMessage.value = "Group '${created.name}' created • Invite Code: ${created.inviteCode}"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to create group" }
+        }
+    }
+
+    fun joinGroupByCode(inviteCode: String) {
+        viewModelScope.launch {
+            val profile = (dashboardState.value as? UiState.Success)?.data?.profile
+            val joinerName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+            repository.joinGroupByInviteCode(
+                userId = currentUserId,
+                rawCode = inviteCode,
+                joinerName = joinerName,
+                joinerUpiId = profile?.upiId
+            )
+                .onSuccess { groupName ->
+                    _toastMessage.value = "Joined '$groupName' — all group logs synced"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not join group" }
+        }
+    }
+
+    fun saveGroupExpense(
+        group: SharedGroup,
+        existingExpense: GroupExpense?,
+        title: String,
+        amountPaise: Long,
+        category: LedgerCategory,
+        paidByUid: String,
+        participantUids: List<String>,
+        note: String?
+    ) {
+        viewModelScope.launch {
+            val result = if (existingExpense == null) {
+                repository.addGroupExpense(
+                    userId = currentUserId,
+                    group = group,
+                    title = title,
+                    amountPaise = amountPaise,
+                    category = category,
+                    paidByUid = paidByUid,
+                    participantUids = participantUids,
+                    note = note,
+                    expenseDateMillis = System.currentTimeMillis()
+                )
+            } else {
+                repository.updateGroupExpense(
+                    userId = currentUserId,
+                    group = group,
+                    expenseId = existingExpense.id,
+                    title = title,
+                    expenseKind = existingExpense.expenseKindEnum,
+                    amountPaise = amountPaise,
+                    category = category,
+                    paidByUid = paidByUid,
+                    participantUids = participantUids,
+                    settlementStatus = existingExpense.settlementStatusEnum,
+                    note = note,
+                    expenseDateMillis = existingExpense.expenseDateMillis
+                )
+            }
+            result
+                .onSuccess {
+                    _toastMessage.value = if (existingExpense == null) "Group expense added" else "Group expense updated"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save group expense" }
+        }
+    }
+
+    fun requestGroupSettlement(
+        group: SharedGroup,
+        fromUid: String,
+        toUid: String,
+        amountPaise: Long,
+        note: String?
+    ) {
+        viewModelScope.launch {
+            val fromName = group.memberNames[fromUid] ?: "Member"
+            val toName = group.memberNames[toUid] ?: "Member"
+            repository.recordGroupSettlement(
+                userId = currentUserId,
+                group = group,
+                fromUid = fromUid,
+                fromName = fromName,
+                toUid = toUid,
+                toName = toName,
+                amountPaise = amountPaise,
+                status = SettlementStatus.AWAITING_CONFIRMATION,
+                note = note ?: "Settlement requested — awaiting confirmation"
+            )
+                .onSuccess { _toastMessage.value = "Settlement request logged (Awaiting confirmation)" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to create settlement request" }
+        }
+    }
+
+    fun recordConfirmedGroupSettlement(
+        group: SharedGroup,
+        fromUid: String,
+        toUid: String,
+        amountPaise: Long,
+        note: String?
+    ) {
+        viewModelScope.launch {
+            val fromName = group.memberNames[fromUid] ?: "Member"
+            val toName = group.memberNames[toUid] ?: "Member"
+            repository.recordGroupSettlement(
+                userId = currentUserId,
+                group = group,
+                fromUid = fromUid,
+                fromName = fromName,
+                toUid = toUid,
+                toName = toName,
+                amountPaise = amountPaise,
+                status = SettlementStatus.SETTLED,
+                note = note ?: "Confirmed group settlement"
+            )
+                .onSuccess { _toastMessage.value = "Group settlement confirmed & recorded" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to record settlement" }
+        }
+    }
+
+    fun confirmGroupSettlement(group: SharedGroup, expenseId: String) {
+        viewModelScope.launch {
+            repository.confirmGroupSettlementExpense(currentUserId, group, expenseId)
+                .onSuccess { _toastMessage.value = "Settlement confirmed & marked Settled" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to confirm settlement" }
+        }
+    }
+
+    fun deleteGroupExpense(group: SharedGroup, expenseId: String) {
+        viewModelScope.launch {
+            repository.deleteGroupExpense(currentUserId, group, expenseId)
+                .onSuccess { _toastMessage.value = "Group expense deleted" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to delete group expense" }
+        }
+    }
+
+    fun archiveSoloGroup(group: SharedGroup) {
+        viewModelScope.launch {
+            repository.archiveSoloGroup(currentUserId, group)
+                .onSuccess {
+                    _selectedGroupId.value = null
+                    _toastMessage.value = "Group deleted (logs preserved — rejoin anytime with code ${group.inviteCode})"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Cannot delete group with multiple members" }
+        }
+    }
+
+    fun leaveGroup(group: SharedGroup) {
+        viewModelScope.launch {
+            repository.leaveGroup(currentUserId, group)
+                .onSuccess {
+                    _selectedGroupId.value = null
+                    _toastMessage.value = "Left '${group.name}' (rejoin anytime with code ${group.inviteCode} to see all logs)"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to leave group" }
+        }
+    }
+
+    private companion object {
+        const val TAG = "ContraPayVM"
+    }
+}
