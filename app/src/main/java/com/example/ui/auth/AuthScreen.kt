@@ -3,7 +3,10 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,6 +62,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.data.DiagnosticLogStore
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -78,6 +82,33 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Suppress("DEPRECATION")
+private fun getAppSigningSha1(context: Context): String? = try {
+    val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_SIGNING_CERTIFICATES
+        )
+        info.signingInfo?.apkContentsSigners
+    } else {
+        val info = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_SIGNATURES
+        )
+        info.signatures
+    }
+    val certBytes = signatures?.firstOrNull()?.toByteArray()
+    if (certBytes != null) {
+        MessageDigest.getInstance("SHA-1")
+            .digest(certBytes)
+            .joinToString(":") { "%02X".format(it) }
+    } else {
+        null
+    }
+} catch (_: Exception) {
+    null
 }
 
 fun attemptAutoSignIn(
@@ -161,12 +192,41 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val msg = e.message.orEmpty()
+            val isConfigOrPlayServicesError = msg.contains("28444") ||
+                msg.contains("28436") ||
+                msg.contains("[16]") ||
+                msg.contains("[10]") ||
+                msg.contains("Developer", ignoreCase = true) ||
+                msg.contains("not set up", ignoreCase = true) ||
+                msg.contains("reauth", ignoreCase = true)
+            if (isConfigOrPlayServicesError) {
+                val sha1 = getAppSigningSha1(context)
+                val details = buildString {
+                    append("Google Sign-In error: $msg")
+                    if (!sha1.isNullOrBlank()) {
+                        append("\nApp SHA-1: $sha1")
+                    }
+                }
+                DiagnosticLogStore.record("AUTH", "google_sign_in", details)
+                onAuthError(details)
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            val sha1 = getAppSigningSha1(context)
+            val rawMsg = e.localizedMessage ?: e.message ?: "Sign in failed"
+            val details = buildString {
+                append("${e.javaClass.simpleName}: $rawMsg")
+                if (!sha1.isNullOrBlank()) {
+                    append("\nApp SHA-1: $sha1")
+                }
+            }
+            DiagnosticLogStore.record("AUTH", "google_sign_in", details)
+            onAuthError(details)
         }
     }
 }
