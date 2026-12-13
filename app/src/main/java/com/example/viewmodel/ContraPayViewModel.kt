@@ -36,6 +36,7 @@ import com.example.ui.theme.ActiveThemeConfig
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -99,6 +102,8 @@ class ContraPayViewModel(
     private val _selectedGroupId = MutableStateFlow<String?>(null)
     val selectedGroupId: StateFlow<String?> = _selectedGroupId.asStateFlow()
 
+    private val syncRestartTrigger = MutableStateFlow(0)
+
     val themeConfig: StateFlow<ActiveThemeConfig> = themeStore.themeConfigFlow
         .stateIn(
             scope = viewModelScope,
@@ -120,11 +125,31 @@ class ContraPayViewModel(
         currentMonthStartMillis = cal.timeInMillis
         currentMonthKey = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
 
+        initializeAccountAsync()
+    }
+
+    private fun initializeAccountAsync() {
         viewModelScope.launch {
-            repository.ensureUserInitialized(currentUserId, defaultDisplayName)
-                .onFailure { e ->
-                    Log.w(TAG, "Starter setup warning: ${e.message}")
-                }
+            if (!repository.isSignedInAs(currentUserId)) return@launch
+            val firstAttempt = repository.ensureUserInitialized(currentUserId, defaultDisplayName)
+            if (firstAttempt.isFailure && repository.isSignedInAs(currentUserId)) {
+                repository.refreshAuthToken()
+                delay(350L)
+                repository.ensureUserInitialized(currentUserId, defaultDisplayName)
+                    .onFailure { e ->
+                        Log.w(TAG, "Starter setup warning: ${e.message}")
+                    }
+            }
+        }
+    }
+
+    fun retrySync() {
+        viewModelScope.launch {
+            if (repository.isSignedInAs(currentUserId)) {
+                repository.refreshAuthToken()
+            }
+            syncRestartTrigger.value = syncRestartTrigger.value + 1
+            initializeAccountAsync()
         }
     }
 
@@ -154,103 +179,128 @@ class ContraPayViewModel(
             emit(emptyList())
         }
 
-    val dashboardState: StateFlow<UiState<ContraDashboardData>> = combine(
-        coreFlow,
-        repository.observeBudgets(currentUserId),
-        repository.observeBills(currentUserId),
-        allGroupsFlow
-    ) { core, budgets, bills, allGroups ->
-        val walletSummaries = ContraPaiseEngine.computeWalletBalances(core.wallets, core.entries)
-        val contraSummaries = ContraPaiseEngine.computeContraSummaries(core.contacts, core.entries)
-        val netPosition = ContraPaiseEngine.computeNetPosition(
-            walletSummaries = walletSummaries,
-            contraSummaries = contraSummaries,
-            entries = core.entries,
-            currentMonthStartMillis = currentMonthStartMillis
-        )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val dashboardState: StateFlow<UiState<ContraDashboardData>> = syncRestartTrigger
+        .flatMapLatest {
+            combine(
+                coreFlow,
+                repository.observeBudgets(currentUserId),
+                repository.observeBills(currentUserId),
+                allGroupsFlow
+            ) { core, budgets, bills, allGroups ->
+                val walletSummaries = ContraPaiseEngine.computeWalletBalances(core.wallets, core.entries)
+                val contraSummaries = ContraPaiseEngine.computeContraSummaries(core.contacts, core.entries)
+                val netPosition = ContraPaiseEngine.computeNetPosition(
+                    walletSummaries = walletSummaries,
+                    contraSummaries = contraSummaries,
+                    entries = core.entries,
+                    currentMonthStartMillis = currentMonthStartMillis
+                )
 
-        val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
-        val currentWeek = BillFrequency.currentWeekKey()
-        val debitEntries = core.entries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
+                val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+                val currentWeek = BillFrequency.currentWeekKey()
+                val debitEntries = core.entries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
 
-        val budgetProgress = budgets
-            .map { b ->
-                val spent = when (b.budgetPeriodEnum) {
-                    BudgetPeriod.MONTHLY -> debitEntries
-                        .filter { entry ->
-                            entry.budgetId == b.id ||
-                                ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
-                                    monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
-                                    entry.category == b.category)
+                val budgetProgress = budgets
+                    .map { b ->
+                        val spent = when (b.budgetPeriodEnum) {
+                            BudgetPeriod.MONTHLY -> debitEntries
+                                .filter { entry ->
+                                    entry.budgetId == b.id ||
+                                        ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
+                                            monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
+                                            entry.category == b.category)
+                                }
+                                .sumOf { it.amountPaise }
+                            BudgetPeriod.WEEKLY -> {
+                                val targetWeek = b.weekKey?.takeIf { it.isNotBlank() } ?: currentWeek
+                                debitEntries
+                                    .filter { entry ->
+                                        entry.budgetId == b.id ||
+                                            ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
+                                                BillFrequency.weekKeyForMillis(entry.entryDateMillis) == targetWeek &&
+                                                entry.category == b.category)
+                                    }
+                                    .sumOf { it.amountPaise }
+                            }
+                            BudgetPeriod.OCCASION -> debitEntries
+                                .filter { entry -> entry.budgetId == b.id }
+                                .sumOf { it.amountPaise }
                         }
-                        .sumOf { it.amountPaise }
-                    BudgetPeriod.WEEKLY -> {
-                        val targetWeek = b.weekKey?.takeIf { it.isNotBlank() } ?: currentWeek
-                        debitEntries
+                        CategoryBudgetProgress(
+                            budget = b,
+                            spentPaise = spent
+                        )
+                    }
+                    .sortedByDescending { it.percentUsed }
+
+                val dailyBillSpentMap: Map<String, Long> = bills
+                    .filter { it.frequencyEnum == BillFrequency.DAILY }
+                    .associate { bill ->
+                        val tag = "daily_${bill.id}"
+                        val spentThisMonth = debitEntries
                             .filter { entry ->
-                                entry.budgetId == b.id ||
-                                    ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
-                                        BillFrequency.weekKeyForMillis(entry.entryDateMillis) == targetWeek &&
-                                        entry.category == b.category)
+                                entry.budgetId == tag &&
+                                    monthFmt.format(Date(entry.entryDateMillis)) == currentMonthKey
                             }
                             .sumOf { it.amountPaise }
+                        bill.id to spentThisMonth
                     }
-                    BudgetPeriod.OCCASION -> debitEntries
-                        .filter { entry -> entry.budgetId == b.id }
-                        .sumOf { it.amountPaise }
+
+                val activeGroups = allGroups.filter { !it.archived }
+                val archivedGroups = allGroups.filter { it.archived }
+
+                UiState.Success(
+                    ContraDashboardData(
+                        profile = core.profile,
+                        wallets = walletSummaries,
+                        contacts = core.contacts,
+                        contraSummaries = contraSummaries,
+                        entries = core.entries,
+                        budgets = budgetProgress,
+                        bills = bills,
+                        dailyBillSpentPaise = dailyBillSpentMap,
+                        groups = activeGroups,
+                        archivedGroups = archivedGroups,
+                        netPosition = netPosition,
+                        currentMonthKey = currentMonthKey
+                    )
+                ) as UiState<ContraDashboardData>
+            }
+                .onStart { emit(UiState.Loading) }
+                .retryWhen { cause, attempt ->
+                    val firestoreError = generateSequence(cause) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    val isPermissionTransient = firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                        firestoreError?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
+                    if (isPermissionTransient && attempt < 3 && repository.isSignedInAs(currentUserId)) {
+                        Log.w(TAG, "Refreshing auth token and retrying ledger sync (attempt ${attempt + 1})")
+                        repository.refreshAuthToken()
+                        delay(350L * (attempt + 1))
+                        true
+                    } else {
+                        false
+                    }
                 }
-                CategoryBudgetProgress(
-                    budget = b,
-                    spentPaise = spent
-                )
-            }
-            .sortedByDescending { it.percentUsed }
-
-        val dailyBillSpentMap: Map<String, Long> = bills
-            .filter { it.frequencyEnum == BillFrequency.DAILY }
-            .associate { bill ->
-                val tag = "daily_${bill.id}"
-                val spentThisMonth = debitEntries
-                    .filter { entry ->
-                        entry.budgetId == tag &&
-                            monthFmt.format(Date(entry.entryDateMillis)) == currentMonthKey
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (!repository.isSignedInAs(currentUserId)) {
+                        // User signed out mid-stream: never latch stale PERMISSION_DENIED into ViewModel state
+                        emit(UiState.Loading)
+                    } else {
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing ContraPay ledger", rootError)
+                        emit(UiState.Error(rootError.message ?: "Failed to sync ContraPay ledger"))
                     }
-                    .sumOf { it.amountPaise }
-                bill.id to spentThisMonth
-            }
-
-        val activeGroups = allGroups.filter { !it.archived }
-        val archivedGroups = allGroups.filter { it.archived }
-
-        UiState.Success(
-            ContraDashboardData(
-                profile = core.profile,
-                wallets = walletSummaries,
-                contacts = core.contacts,
-                contraSummaries = contraSummaries,
-                entries = core.entries,
-                budgets = budgetProgress,
-                bills = bills,
-                dailyBillSpentPaise = dailyBillSpentMap,
-                groups = activeGroups,
-                archivedGroups = archivedGroups,
-                netPosition = netPosition,
-                currentMonthKey = currentMonthKey
-            )
-        ) as UiState<ContraDashboardData>
-    }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing ContraPay ledger", rootError)
-            emit(UiState.Error(rootError.message ?: "Failed to sync ContraPay ledger"))
+                }
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
+            started = SharingStarted.WhileSubscribed(0L),
             initialValue = UiState.Loading
         )
 
@@ -282,7 +332,7 @@ class ContraPayViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
+            started = SharingStarted.WhileSubscribed(0L),
             initialValue = emptyList()
         )
 
@@ -812,14 +862,17 @@ class ContraPayViewModel(
         }
     }
 
-    val feedbackHistory: StateFlow<List<UserFeedback>> =
-        repository.observeFeedback(currentUserId)
-            .catch { emit(emptyList()) }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000),
-                initialValue = emptyList()
-            )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val feedbackHistory: StateFlow<List<UserFeedback>> = syncRestartTrigger
+        .flatMapLatest {
+            repository.observeFeedback(currentUserId)
+                .catch { emit(emptyList()) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(0L),
+            initialValue = emptyList()
+        )
 
     fun submitFeedback(
         category: FeedbackCategory,

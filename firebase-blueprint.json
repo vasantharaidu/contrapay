@@ -256,6 +256,19 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
       "required": ["userId", "category", "rating", "subject", "message", "appVersion", "createdAt"]
+    },
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Salted SHA-256 admin passcode configuration accessible strictly by the verified app administrator.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string", "description": "Firebase Auth UID of the verified administrator." },
+        "adminEmail": { "type": "string", "description": "Verified administrator email address." },
+        "passcodeSalt": { "type": "string", "description": "Cryptographically random hex salt (16..64 chars)." },
+        "passcodeHash": { "type": "string", "description": "64-char hex SHA-256 hash of salted admin passcode." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["adminUid", "adminEmail", "passcodeSalt", "passcodeHash", "updatedAt"]
     }
   },
   "firestore": {
@@ -298,6 +311,10 @@
     "/groups/{groupId}/vaults/{accessToken}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/GroupExpense" },
       "description": "Shared group expenses and settlement requests stored under the group's secret vault token so any joining member sees all historical logs immediately."
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Administrator passcode hash configuration restricted strictly to the verified admin account."
     }
   }
 }

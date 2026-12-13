@@ -14,6 +14,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'vasantharaidu@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -158,6 +164,14 @@ service cloud.firestore {
         data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
         data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 30 &&
         isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAdminConfig(data) {
+      return data.adminUid is string && data.adminUid == request.auth.uid &&
+        data.adminEmail is string && data.adminEmail == 'vasantharaidu@gmail.com' &&
+        data.passcodeSalt is string && data.passcodeSalt.size() >= 16 && data.passcodeSalt.size() <= 64 && data.passcodeSalt.matches('^[a-fA-F0-9]+$') &&
+        data.passcodeHash is string && data.passcodeHash.size() == 64 && data.passcodeHash.matches('^[a-fA-F0-9]+$') &&
+        isValidTimestamp(data.updatedAt);
     }
 
     function isValidAccessToken(token) {
@@ -596,6 +610,29 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids &&
           get(/databases/$(database)/documents/groups/$(groupId)).data.accessToken == accessToken;
       }
+    }
+
+    // ==================== ADMINISTRATOR PORTAL CONFIG ====================
+
+    match /adminConfig/{configId} {
+      allow get: if isAdmin() && configId == 'primary';
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+        configId == 'primary' &&
+        incoming().keys().hasAll(['adminUid', 'adminEmail', 'passcodeSalt', 'passcodeHash', 'updatedAt']) &&
+        incoming().keys().hasOnly(['adminUid', 'adminEmail', 'passcodeSalt', 'passcodeHash', 'updatedAt']) &&
+        isValidAdminConfig(incoming());
+
+      allow update: if isAdmin() &&
+        configId == 'primary' &&
+        incoming().keys().hasAll(['adminUid', 'adminEmail', 'passcodeSalt', 'passcodeHash', 'updatedAt']) &&
+        incoming().keys().hasOnly(['adminUid', 'adminEmail', 'passcodeSalt', 'passcodeHash', 'updatedAt']) &&
+        isValidAdminConfig(incoming()) &&
+        incoming().adminEmail == existing().adminEmail &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'passcodeSalt', 'passcodeHash', 'updatedAt']);
+
+      allow delete: if false;
     }
   }
 }

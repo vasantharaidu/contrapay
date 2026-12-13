@@ -53,6 +53,16 @@ class ContraPayRepository(
         return uid
     }
 
+    fun isSignedInAs(expectedUid: String): Boolean = auth.currentUser?.uid == expectedUid
+
+    suspend fun refreshAuthToken() {
+        try {
+            auth.currentUser?.getIdToken(true)?.await()
+        } catch (_: Exception) {
+            // Best-effort ID token refresh after fresh sign-in
+        }
+    }
+
     private fun userDoc(uid: String) = db.collection("users").document(uid)
 
     fun observeProfile(userId: String): Flow<UserProfile?> = flow {
@@ -1494,6 +1504,43 @@ class ContraPayRepository(
             require(feedbackId.isNotBlank()) { "Feedback ID required" }
             userDoc(uid).collection("feedback").document(feedbackId).delete().await()
         }
+
+    suspend fun getAdminConfig(): Result<AdminConfig?> = try {
+        val snap = db.collection("adminConfig").document("primary").get().await()
+        if (snap.exists()) {
+            Result.success(snap.toObject(AdminConfig::class.java))
+        } else {
+            Result.success(null)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.GET, "adminConfig/primary")
+        Result.failure(e)
+    }
+
+    suspend fun saveAdminConfig(
+        adminUid: String,
+        adminEmail: String,
+        passcodeSalt: String,
+        passcodeHash: String
+    ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "adminConfig/primary") {
+        val uid = requireUserId(adminUid)
+        val normalizedEmail = adminEmail.trim().lowercase()
+        require(AdminAuthHelper.isAdminEmail(normalizedEmail)) { "Unauthorized admin account" }
+        require(passcodeSalt.length in 16..64) { "Invalid passcode salt" }
+        require(passcodeHash.length == 64) { "Invalid passcode hash" }
+
+        db.collection("adminConfig").document("primary").set(
+            mapOf(
+                "adminUid" to uid,
+                "adminEmail" to normalizedEmail,
+                "passcodeSalt" to passcodeSalt,
+                "passcodeHash" to passcodeHash,
+                "updatedAt" to serverTimestampValue()
+            ).toFirestorePayload()
+        ).await()
+    }
 
     private suspend fun runFirestoreWrite(
         op: OperationType,

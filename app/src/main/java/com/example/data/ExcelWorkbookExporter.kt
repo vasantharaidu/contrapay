@@ -71,20 +71,15 @@ object ExcelWorkbookExporter {
         data: ContraDashboardData
     ) {
         val dateFmt = SimpleDateFormat("dd-MMM-yyyy", Locale.US)
-        val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
         val generatedAt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date())
-
-        val filteredEntries = if (monthKey == "ALL") {
-            data.entries
-        } else {
-            data.entries.filter { monthFmt.format(Date(it.entryDateMillis)) == monthKey }
-        }.sortedByDescending { it.entryDateMillis }
+        val balanceSummary = StatementExporter.computePeriodBalances(data, monthKey)
+        val filteredEntries = balanceSummary.rows.map { it.entry }
 
         val periodLabel = if (monthKey == "ALL") "All-Time Complete Ledger" else "Monthly Reconciliation — $monthKey"
 
         val sheets = listOf(
-            buildExecutiveSummarySheet(ownerName, periodLabel, generatedAt, monthKey, filteredEntries, data),
-            buildMonthlyExpensesSheet(periodLabel, filteredEntries, dateFmt),
+            buildExecutiveSummarySheet(ownerName, periodLabel, generatedAt, monthKey, balanceSummary, filteredEntries, data),
+            buildMonthlyExpensesSheet(periodLabel, balanceSummary, dateFmt),
             buildBudgetsAndRecurringSheet(periodLabel, monthKey, filteredEntries, data),
             buildContraReconciliationSheet(periodLabel, data),
             buildSharedGroupsSheet(periodLabel, data)
@@ -184,6 +179,7 @@ object ExcelWorkbookExporter {
         periodLabel: String,
         generatedAt: String,
         monthKey: String,
+        balanceSummary: PeriodBalanceSummary,
         filteredEntries: List<LedgerEntry>,
         data: ContraDashboardData
     ): XSheet {
@@ -220,15 +216,10 @@ object ExcelWorkbookExporter {
 
         rows += XRow(listOf(XCell.Text("", ST_NORMAL)))
 
-        val periodCredits = filteredEntries
-            .filter { it.entryTypeEnum == EntryType.CREDIT_VARAVU }
-            .sumOf { it.amountPaise }
-        val periodDebits = filteredEntries
-            .filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
-            .sumOf { it.amountPaise }
+        val periodCredits = balanceSummary.periodCreditsPaise
+        val periodDebits = balanceSummary.periodDebitsPaise
         val periodNetCashflow = periodCredits - periodDebits
 
-        val totalWalletsClosingPaise = data.wallets.sumOf { it.liveBalancePaise }
         val totalRecurringBudget = data.bills.filter { it.active }.sumOf { it.amountPaise }
         val totalRecurringActual = data.bills.filter { it.active }.sumOf { bill ->
             if (bill.frequencyEnum == BillFrequency.DAILY) {
@@ -238,9 +229,9 @@ object ExcelWorkbookExporter {
             }
         }
 
-        // Section 1: Executive Reconciliation KPIs
+        // Section 1: Executive Reconciliation KPIs (including Opening & Closing Balances)
         val sec1Row = rows.size + 1
-        rows += sectionRow("1. EXECUTIVE CASHFLOW & NET WORTH RECONCILIATION", 6)
+        rows += sectionRow("1. EXECUTIVE CASHFLOW, OPENING & CLOSING BALANCE RECONCILIATION", 6)
         merges += "A$sec1Row:F$sec1Row"
 
         rows += XRow(
@@ -248,7 +239,7 @@ object ExcelWorkbookExporter {
                 XCell.Text("Reconciliation Metric", ST_HEADER),
                 XCell.Text("Amount (INR)", ST_HEADER),
                 XCell.Text("Count / Notes", ST_HEADER),
-                XCell.Text("Contra & Position Metric", ST_HEADER),
+                XCell.Text("Balance & Contra Metric", ST_HEADER),
                 XCell.Text("Amount (INR)", ST_HEADER),
                 XCell.Text("Status", ST_HEADER)
             ),
@@ -257,19 +248,22 @@ object ExcelWorkbookExporter {
 
         rows += XRow(
             listOf(
-                XCell.Text("Period Income (Varavu / Credits)", ST_META_KEY),
-                XCell.Paise(periodCredits, ST_INR_POS),
-                XCell.Text("${filteredEntries.count { it.entryTypeEnum == EntryType.CREDIT_VARAVU }} credit entries", ST_DATA),
-                XCell.Text("Total Wallets Closing Balance", ST_META_KEY),
-                XCell.Paise(totalWalletsClosingPaise, ST_INR),
-                XCell.Text("${data.wallets.size} active wallets", ST_DATA)
+                XCell.Text("Opening Balance (Brought Forward)", ST_META_KEY),
+                XCell.Paise(balanceSummary.openingBalancePaise, ST_INR),
+                XCell.Text("Start of ${balanceSummary.periodLabel}", ST_DATA),
+                XCell.Text("Closing Balance (Carried Forward)", ST_META_KEY),
+                XCell.Paise(
+                    balanceSummary.closingBalancePaise,
+                    if (balanceSummary.closingBalancePaise >= 0L) ST_INR_POS else ST_INR_NEG
+                ),
+                XCell.Text("Opening + Credits - Debits", ST_DATA)
             )
         )
         rows += XRow(
             listOf(
-                XCell.Text("Period Expenses (Selavu / Debits)", ST_META_KEY),
-                XCell.Paise(periodDebits, ST_INR_NEG),
-                XCell.Text("${filteredEntries.count { it.entryTypeEnum == EntryType.DEBIT_SELAVU }} debit entries", ST_DATA_ALT),
+                XCell.Text("Period Income (Varavu / Credits)", ST_META_KEY),
+                XCell.Paise(periodCredits, ST_INR_POS),
+                XCell.Text("${filteredEntries.count { it.entryTypeEnum == EntryType.CREDIT_VARAVU }} credit entries", ST_DATA_ALT),
                 XCell.Text("Contra Receivables (They Owe You)", ST_META_KEY),
                 XCell.Paise(data.netPosition.totalReceivablesPaise, ST_INR_POS),
                 XCell.Text("${data.contraSummaries.count { it.netBalancePaise > 0L }} contacts", ST_DATA_ALT)
@@ -277,9 +271,9 @@ object ExcelWorkbookExporter {
         )
         rows += XRow(
             listOf(
-                XCell.Text("Period Net Savings / Cashflow", ST_META_KEY),
-                XCell.Paise(periodNetCashflow, if (periodNetCashflow >= 0L) ST_INR_POS else ST_INR_NEG),
-                XCell.Text("Credits minus Debits ($monthKey)", ST_DATA),
+                XCell.Text("Period Expenses (Selavu / Debits)", ST_META_KEY),
+                XCell.Paise(periodDebits, ST_INR_NEG),
+                XCell.Text("${filteredEntries.count { it.entryTypeEnum == EntryType.DEBIT_SELAVU }} debit entries", ST_DATA),
                 XCell.Text("Contra Payables (You Owe Them)", ST_META_KEY),
                 XCell.Paise(data.netPosition.totalPayablesPaise, ST_INR_NEG),
                 XCell.Text("${data.contraSummaries.count { it.netBalancePaise < 0L }} contacts", ST_DATA)
@@ -287,20 +281,30 @@ object ExcelWorkbookExporter {
         )
         rows += XRow(
             listOf(
-                XCell.Text("Active Recurring Bills Budget", ST_META_KEY),
-                XCell.Paise(totalRecurringBudget, ST_INR),
-                XCell.Text("Last Actual Paid: ${ContraPaiseEngine.formatInr(totalRecurringActual)}", ST_DATA_ALT),
+                XCell.Text("Period Net Savings / Cashflow", ST_META_KEY),
+                XCell.Paise(periodNetCashflow, if (periodNetCashflow >= 0L) ST_INR_POS else ST_INR_NEG),
+                XCell.Text("Credits minus Debits (${balanceSummary.periodLabel})", ST_DATA_ALT),
                 XCell.Text("Net Worth (Wallets + Net Contra)", ST_META_KEY),
                 XCell.Paise(data.netPosition.netWorthPaise, if (data.netPosition.netWorthPaise >= 0L) ST_INR_POS else ST_INR_NEG),
                 XCell.Text("Contra Netted: ${ContraPaiseEngine.formatInr(data.netPosition.totalContraNettedPaise)}", ST_DATA_ALT)
             )
         )
+        rows += XRow(
+            listOf(
+                XCell.Text("Active Recurring Bills Budget", ST_META_KEY),
+                XCell.Paise(totalRecurringBudget, ST_INR),
+                XCell.Text("Spent / Paid: ${ContraPaiseEngine.formatInr(totalRecurringActual)}", ST_DATA),
+                XCell.Text("Active Wallets Tracked", ST_META_KEY),
+                XCell.WholeNumber(data.wallets.size.toLong(), ST_DATA),
+                XCell.Text("${filteredEntries.size} entries in period", ST_DATA)
+            )
+        )
 
         rows += XRow(listOf(XCell.Text("", ST_NORMAL)))
 
-        // Section 2: Wallet-by-Wallet Reconciliation
+        // Section 2: Wallet-by-Wallet Opening & Closing Balance Reconciliation
         val sec2Row = rows.size + 1
-        rows += sectionRow("2. WALLET-BY-WALLET BALANCE RECONCILIATION", 6)
+        rows += sectionRow("2. WALLET-BY-WALLET OPENING & CLOSING BALANCE (${balanceSummary.periodLabel})", 6)
         merges += "A$sec2Row:F$sec2Row"
 
         rows += XRow(
@@ -308,42 +312,36 @@ object ExcelWorkbookExporter {
                 XCell.Text("Wallet Name", ST_HEADER),
                 XCell.Text("Type", ST_HEADER),
                 XCell.Text("Opening Balance", ST_HEADER),
-                XCell.Text("Total Credits (+)", ST_HEADER),
-                XCell.Text("Total Debits (-)", ST_HEADER),
-                XCell.Text("Reconciled Balance", ST_HEADER)
+                XCell.Text("Period Credits (+)", ST_HEADER),
+                XCell.Text("Period Debits (-)", ST_HEADER),
+                XCell.Text("Closing Balance", ST_HEADER)
             ),
             heightPt = 22
         )
 
         val walletStartRow = rows.size + 1
-        data.wallets.forEachIndexed { idx, summary ->
+        balanceSummary.walletBalances.forEachIndexed { idx, wb ->
             val alt = idx % 2 == 1
             val txtStyle = if (alt) ST_DATA_ALT else ST_DATA
             val inrStyle = if (alt) ST_INR_ALT else ST_INR
-            val walletCredits = data.entries
-                .filter { it.walletId == summary.wallet.id && it.entryTypeEnum == EntryType.CREDIT_VARAVU }
-                .sumOf { it.amountPaise }
-            val walletDebits = data.entries
-                .filter { it.walletId == summary.wallet.id && it.entryTypeEnum == EntryType.DEBIT_SELAVU }
-                .sumOf { it.amountPaise }
             val r = rows.size + 1
             rows += XRow(
                 listOf(
-                    XCell.Text(summary.wallet.name, txtStyle),
-                    XCell.Text(summary.wallet.walletTypeEnum.displayName, txtStyle),
-                    XCell.Paise(summary.wallet.openingBalancePaise, inrStyle),
-                    XCell.Paise(walletCredits, ST_INR_POS),
-                    XCell.Paise(walletDebits, ST_INR_NEG),
-                    XCell.Formula("C$r+D$r-E$r", if (summary.liveBalancePaise >= 0L) ST_INR_POS else ST_INR_NEG)
+                    XCell.Text(wb.wallet.name, txtStyle),
+                    XCell.Text(wb.wallet.walletTypeEnum.displayName, txtStyle),
+                    XCell.Paise(wb.openingBalancePaise, inrStyle),
+                    XCell.Paise(wb.periodCreditsPaise, ST_INR_POS),
+                    XCell.Paise(wb.periodDebitsPaise, ST_INR_NEG),
+                    XCell.Formula("C$r+D$r-E$r", if (wb.closingBalancePaise >= 0L) ST_INR_POS else ST_INR_NEG)
                 )
             )
         }
         val walletEndRow = rows.size
-        if (data.wallets.isNotEmpty()) {
+        if (balanceSummary.walletBalances.isNotEmpty()) {
             rows += XRow(
                 listOf(
-                    XCell.Text("TOTAL RECONCILED WALLETS", ST_TOTAL_LABEL),
-                    XCell.Text("${data.wallets.size} Accounts", ST_TOTAL_LABEL),
+                    XCell.Text("TOTAL OPENING & CLOSING BALANCES", ST_TOTAL_LABEL),
+                    XCell.Text("${balanceSummary.walletBalances.size} Accounts", ST_TOTAL_LABEL),
                     XCell.Formula("SUM(C$walletStartRow:C$walletEndRow)", ST_TOTAL_INR),
                     XCell.Formula("SUM(D$walletStartRow:D$walletEndRow)", ST_TOTAL_INR),
                     XCell.Formula("SUM(E$walletStartRow:E$walletEndRow)", ST_TOTAL_INR),
@@ -425,15 +423,15 @@ object ExcelWorkbookExporter {
 
     private fun buildMonthlyExpensesSheet(
         periodLabel: String,
-        entries: List<LedgerEntry>,
+        balanceSummary: PeriodBalanceSummary,
         dateFmt: SimpleDateFormat
     ): XSheet {
         val rows = mutableListOf<XRow>()
-        val merges = mutableListOf("A1:K1")
+        val merges = mutableListOf("A1:L1")
 
         rows += XRow(
-            listOf(XCell.Text("MONTHLY CASHBOOK & LEDGER ENTRIES — $periodLabel", ST_BANNER)) +
-                List(10) { XCell.Text("", ST_BANNER) },
+            listOf(XCell.Text("MONTHLY CASHBOOK & RUNNING BALANCE — $periodLabel", ST_BANNER)) +
+                List(11) { XCell.Text("", ST_BANNER) },
             heightPt = 28
         )
         rows += XRow(
@@ -448,17 +446,39 @@ object ExcelWorkbookExporter {
                 XCell.Text("Status", ST_HEADER),
                 XCell.Text("Credit / Varavu (₹)", ST_HEADER),
                 XCell.Text("Debit / Selavu (₹)", ST_HEADER),
+                XCell.Text("Running Balance (₹)", ST_HEADER),
                 XCell.Text("Notes", ST_HEADER)
             ),
             heightPt = 22
         )
 
-        val startRow = rows.size + 1
-        entries.forEachIndexed { idx, entry ->
+        // Row 3: Opening Balance Brought Forward
+        val openingRowNum = rows.size + 1
+        rows += XRow(
+            listOf(
+                XCell.Text(balanceSummary.periodLabel, ST_TOTAL_LABEL),
+                XCell.Text("OPENING BALANCE (Brought Forward)", ST_TOTAL_LABEL),
+                XCell.Text("Opening", ST_TOTAL_LABEL),
+                XCell.Text("", ST_TOTAL_LABEL),
+                XCell.Text("All Wallets", ST_TOTAL_LABEL),
+                XCell.Text("—", ST_TOTAL_LABEL),
+                XCell.Text("—", ST_TOTAL_LABEL),
+                XCell.Text("Brought Forward", ST_TOTAL_LABEL),
+                XCell.Paise(0L, ST_TOTAL_INR),
+                XCell.Paise(0L, ST_TOTAL_INR),
+                XCell.Paise(balanceSummary.openingBalancePaise, ST_TOTAL_INR),
+                XCell.Text("Start balance for ${balanceSummary.periodLabel}", ST_TOTAL_LABEL)
+            ),
+            heightPt = 21
+        )
+
+        val txStartRow = rows.size + 1
+        balanceSummary.rows.forEachIndexed { idx, ledgerRow ->
+            val entry = ledgerRow.entry
             val alt = idx % 2 == 1
             val txt = if (alt) ST_DATA_ALT else ST_DATA
-            val creditPaise = if (entry.entryTypeEnum == EntryType.CREDIT_VARAVU) entry.amountPaise else 0L
-            val debitPaise = if (entry.entryTypeEnum == EntryType.DEBIT_SELAVU) entry.amountPaise else 0L
+            val currentRowNum = rows.size + 1
+            val prevRowNum = currentRowNum - 1
             rows += XRow(
                 listOf(
                     XCell.Text(dateFmt.format(Date(entry.entryDateMillis)), txt),
@@ -469,8 +489,12 @@ object ExcelWorkbookExporter {
                     XCell.Text(entry.contactName ?: "—", txt),
                     XCell.Text(entry.contraDirectionEnum.displayName, txt),
                     XCell.Text(entry.settlementStatusEnum.enLabel, txt),
-                    XCell.Paise(creditPaise, if (creditPaise > 0L) ST_INR_POS else if (alt) ST_INR_ALT else ST_INR),
-                    XCell.Paise(debitPaise, if (debitPaise > 0L) ST_INR_NEG else if (alt) ST_INR_ALT else ST_INR),
+                    XCell.Paise(ledgerRow.creditPaise, if (ledgerRow.creditPaise > 0L) ST_INR_POS else if (alt) ST_INR_ALT else ST_INR),
+                    XCell.Paise(ledgerRow.debitPaise, if (ledgerRow.debitPaise > 0L) ST_INR_NEG else if (alt) ST_INR_ALT else ST_INR),
+                    XCell.Formula(
+                        "K$prevRowNum+I$currentRowNum-J$currentRowNum",
+                        if (ledgerRow.runningBalancePaise >= 0L) (if (alt) ST_INR_ALT else ST_INR) else ST_INR_NEG
+                    ),
                     XCell.Text(
                         buildList {
                             entry.spentByName?.takeIf { it.isNotBlank() }?.let { add("Spent by: $it") }
@@ -482,29 +506,41 @@ object ExcelWorkbookExporter {
                 )
             )
         }
-        val endRow = rows.size
-        if (entries.isNotEmpty()) {
-            rows += XRow(
-                listOf(
-                    XCell.Text("TOTAL (${entries.size} entries)", ST_TOTAL_LABEL),
-                    XCell.Text("", ST_TOTAL_LABEL),
-                    XCell.Text("", ST_TOTAL_LABEL),
-                    XCell.Text("", ST_TOTAL_LABEL),
-                    XCell.Text("", ST_TOTAL_LABEL),
-                    XCell.Text("", ST_TOTAL_LABEL),
-                    XCell.Text("", ST_TOTAL_LABEL),
-                    XCell.Text("NET FLOW:", ST_TOTAL_LABEL),
-                    XCell.Formula("SUM(I$startRow:I$endRow)", ST_TOTAL_INR),
-                    XCell.Formula("SUM(J$startRow:J$endRow)", ST_TOTAL_INR),
-                    XCell.Formula("I${endRow + 1}-J${endRow + 1}", ST_TOTAL_INR)
-                ),
-                heightPt = 22
-            )
+        val txEndRow = rows.size
+        val closingRowNum = rows.size + 1
+
+        // Final Row: Closing Balance Carried Forward
+        val creditTotalCell = if (balanceSummary.rows.isNotEmpty()) {
+            XCell.Formula("SUM(I$txStartRow:I$txEndRow)", ST_TOTAL_INR)
+        } else {
+            XCell.Paise(0L, ST_TOTAL_INR)
         }
+        val debitTotalCell = if (balanceSummary.rows.isNotEmpty()) {
+            XCell.Formula("SUM(J$txStartRow:J$txEndRow)", ST_TOTAL_INR)
+        } else {
+            XCell.Paise(0L, ST_TOTAL_INR)
+        }
+        rows += XRow(
+            listOf(
+                XCell.Text(balanceSummary.periodLabel, ST_TOTAL_LABEL),
+                XCell.Text("CLOSING BALANCE (Carried Forward — ${balanceSummary.rows.size} entries)", ST_TOTAL_LABEL),
+                XCell.Text("Closing", ST_TOTAL_LABEL),
+                XCell.Text("", ST_TOTAL_LABEL),
+                XCell.Text("All Wallets", ST_TOTAL_LABEL),
+                XCell.Text("—", ST_TOTAL_LABEL),
+                XCell.Text("—", ST_TOTAL_LABEL),
+                XCell.Text("Carried Forward", ST_TOTAL_LABEL),
+                creditTotalCell,
+                debitTotalCell,
+                XCell.Formula("K$openingRowNum+I$closingRowNum-J$closingRowNum", ST_TOTAL_INR),
+                XCell.Text("Opening + Credits - Debits", ST_TOTAL_LABEL)
+            ),
+            heightPt = 22
+        )
 
         return XSheet(
             name = "Monthly Expenses",
-            colWidths = listOf(14, 30, 16, 18, 16, 18, 22, 18, 16, 16, 30),
+            colWidths = listOf(14, 30, 16, 18, 16, 18, 22, 18, 16, 16, 18, 30),
             rows = rows,
             mergedRanges = merges,
             freezeRows = 2

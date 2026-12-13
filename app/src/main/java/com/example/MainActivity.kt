@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -74,6 +76,7 @@ import com.example.data.ContraContact
 import com.example.data.ContraPayRepository
 import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
+import com.example.data.OnboardingPreferencesStore
 import com.example.data.ThemePreferencesStore
 import com.example.data.UpdateCheckState
 import com.example.data.UpdatePreferences
@@ -83,12 +86,14 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.ContraCard
 import com.example.ui.components.localizedTabLabel
+import com.example.ui.screens.AdminConsoleScreen
 import com.example.ui.screens.AnalyticsChartsScreen
 import com.example.ui.screens.AppUpdateSubScreen
 import com.example.ui.screens.BillsBudgetsScreen
 import com.example.ui.screens.ContraScreen
 import com.example.ui.screens.CrashDiagnosisSubScreen
 import com.example.ui.screens.FinancialStatementsSubScreen
+import com.example.ui.screens.GettingStartedOnboardingScreen
 import com.example.ui.screens.GroupDetailScreen
 import com.example.ui.screens.HelpFaqFeedbackScreen
 import com.example.ui.screens.InviteShareDialog
@@ -107,6 +112,7 @@ import com.example.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -122,32 +128,182 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ContraPayRoot() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val themeStore = remember(context) { ThemePreferencesStore(context.applicationContext) }
+    val onboardingStore = remember(context) { OnboardingPreferencesStore(context.applicationContext) }
     val persistedTheme by themeStore.themeConfigFlow.collectAsStateWithLifecycle(initialValue = ActiveThemeConfig())
+    val completedOnboardingUids by onboardingStore.completedUidsFlow.collectAsStateWithLifecycle(initialValue = null)
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isSigningOut by remember { mutableStateOf(false) }
+    var hasExplicitlySignedOut by remember { mutableStateOf(false) }
+    var authSessionNonce by remember { mutableIntStateOf(0) }
+    var inStandaloneAdminPortal by remember { mutableStateOf(false) }
+    var forceOnboardingForSession by remember { mutableStateOf(false) }
+
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val nextUser = auth.currentUser
+            if (!isSigningOut) {
+                val prevUid = currentUser?.uid
+                currentUser = nextUser
+                if (nextUser != null && nextUser.uid != prevUid) {
+                    authSessionNonce++
+                }
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
+    val performSafeSignOut: () -> Unit = {
+        if (!isSigningOut) {
+            isSigningOut = true
+            hasExplicitlySignedOut = true
+            inStandaloneAdminPortal = false
+            forceOnboardingForSession = false
+            scope.launch {
+                // Allow AuthenticatedContraPayShell to unmount & detach all Firestore listeners
+                // BEFORE invalidating the Firebase Auth token (prevents PERMISSION_DENIED race).
+                delay(180L)
+                signOutUser(credentialManager, scope) {
+                    currentUser = null
+                    authSessionNonce++
+                    isSigningOut = false
+                }
+            }
+        }
+    }
+
     ContraPayAppTheme(config = persistedTheme) {
-        val user = currentUser
-        if (user == null) {
-            AuthScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+        val tokens = LocalContraSurfaceTokens.current
+        val signedInUser = currentUser
+        val loadedCompletedUids = completedOnboardingUids
+        val needsOnboarding = signedInUser != null && (
+            forceOnboardingForSession ||
+                (loadedCompletedUids != null && signedInUser.uid !in loadedCompletedUids)
             )
-        } else {
-            val uid = user.uid
-            key(uid) {
-                AuthenticatedContraPayShell(
-                    currentUserId = uid,
-                    userDisplayName = user.displayName ?: "ContraPay User",
-                    userEmail = user.email
+
+        when {
+            isSigningOut -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(tokens.backgroundGradient)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator()
+                        Text("Signing out safely…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            inStandaloneAdminPortal -> {
+                val adminSnackbar = remember { SnackbarHostState() }
+                var standaloneUpdateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(tokens.backgroundGradient))
+                ) {
+                    AdminConsoleScreen(
+                        updateState = standaloneUpdateState,
+                        onCheckUpdatesNow = {
+                            scope.launch {
+                                standaloneUpdateState = UpdateCheckState.Checking
+                                standaloneUpdateState = AppUpdateManager.checkForUpdates()
+                            }
+                        },
+                        isStandaloneAuthEntry = true,
+                        onOpenUserApp = if (currentUser != null) {
+                            {
+                                inStandaloneAdminPortal = false
+                                hasExplicitlySignedOut = false
+                                authSessionNonce++
+                            }
+                        } else null,
+                        onShowMessage = { msg -> scope.launch { adminSnackbar.showSnackbar(msg) } },
+                        onBack = {
+                            inStandaloneAdminPortal = false
+                            // If admin signed in solely to inspect Admin Console, return cleanly to AuthScreen
+                            if (Firebase.auth.currentUser != null && hasExplicitlySignedOut) {
+                                performSafeSignOut()
+                            } else {
+                                currentUser = Firebase.auth.currentUser
+                            }
+                        }
+                    )
+                    SnackbarHost(
+                        hostState = adminSnackbar,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                    )
+                }
+            }
+            signedInUser == null -> {
+                AuthScreen(
+                    onAuthSuccess = { isNewAccountFlow ->
+                        hasExplicitlySignedOut = false
+                        val nextUser = Firebase.auth.currentUser
+                        if (isNewAccountFlow && nextUser != null) {
+                            forceOnboardingForSession = true
+                            scope.launch { onboardingStore.resetForUser(nextUser.uid) }
+                        }
+                        currentUser = nextUser
+                        authSessionNonce++
+                    },
+                    onAdminLoginClick = {
+                        hasExplicitlySignedOut = true
+                        inStandaloneAdminPortal = true
+                    },
+                    allowAutoSignIn = !hasExplicitlySignedOut
                 )
+            }
+            loadedCompletedUids == null && !forceOnboardingForSession -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(tokens.backgroundGradient)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            needsOnboarding -> {
+                // Pre-initialize starter wallets & profile quietly while user views the Getting Started tour
+                LaunchedEffect(signedInUser.uid) {
+                    val repo = ContraPayRepository(context.applicationContext)
+                    repo.ensureUserInitialized(
+                        userId = signedInUser.uid,
+                        defaultDisplayName = signedInUser.displayName ?: "ContraPay User"
+                    )
+                }
+                GettingStartedOnboardingScreen(
+                    userDisplayName = signedInUser.displayName ?: "ContraPay User",
+                    onFinishOnboarding = {
+                        forceOnboardingForSession = false
+                        scope.launch {
+                            onboardingStore.markCompleted(signedInUser.uid)
+                        }
+                    }
+                )
+            }
+            else -> {
+                val uid = signedInUser.uid
+                key(uid, authSessionNonce) {
+                    AuthenticatedContraPayShell(
+                        currentUserId = uid,
+                        userDisplayName = signedInUser.displayName ?: "ContraPay User",
+                        userEmail = signedInUser.email,
+                        authSessionNonce = authSessionNonce,
+                        onRequestSignOut = performSafeSignOut
+                    )
+                }
             }
         }
     }
@@ -157,11 +313,12 @@ private fun ContraPayRoot() {
 private fun AuthenticatedContraPayShell(
     currentUserId: String,
     userDisplayName: String,
-    userEmail: String?
+    userEmail: String?,
+    authSessionNonce: Int,
+    onRequestSignOut: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: ContraPayViewModel = viewModel(
         key = currentUserId,
@@ -186,6 +343,13 @@ private fun AuthenticatedContraPayShell(
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
     val selectedGroupExpenses by viewModel.selectedGroupExpenses.collectAsStateWithLifecycle()
     val feedbackHistory by viewModel.feedbackHistory.collectAsStateWithLifecycle()
+
+    // Ensure a fresh sign-in session never remains stuck on a stale error from a prior session
+    LaunchedEffect(currentUserId, authSessionNonce) {
+        if (viewModel.dashboardState.value is UiState.Error) {
+            viewModel.retrySync()
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage) {
@@ -340,6 +504,15 @@ private fun AuthenticatedContraPayShell(
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { activeSubScreen = ProfileSubScreen.NONE }
                 )
+                ProfileSubScreen.ADMIN_CONSOLE -> AdminConsoleScreen(
+                    updateState = updateCheckState,
+                    onCheckUpdatesNow = { triggerUpdateCheck(false) },
+                    dashboardData = (dashboardUiState as? UiState.Success)?.data,
+                    feedbackHistory = feedbackHistory,
+                    isStandaloneAuthEntry = false,
+                    onShowMessage = { viewModel.showMessage(it) },
+                    onBack = { activeSubScreen = ProfileSubScreen.NONE }
+                )
                 ProfileSubScreen.NONE -> Unit
             }
             SnackbarHost(
@@ -476,9 +649,26 @@ private fun AuthenticatedContraPayShell(
                     is UiState.Error -> {
                         Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                             ContraCard(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp)) {
-                                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text("Ledger Sync Issue", style = MaterialTheme.typography.titleMedium)
                                     Text(state.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { viewModel.retrySync() },
+                                            modifier = Modifier.weight(1f).height(48.dp).testTag("retry_ledger_sync_button")
+                                        ) {
+                                            Text("Retry Sync")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onRequestSignOut,
+                                            modifier = Modifier.weight(1f).height(48.dp).testTag("error_sign_out_button")
+                                        ) {
+                                            Text("Sign Out")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -576,7 +766,7 @@ private fun AuthenticatedContraPayShell(
                                     onOpenSubScreen = { activeSubScreen = it },
                                     onOpenInvite = { showAppInviteDialog = true },
                                     onClearAllData = { viewModel.clearAllDataAndStartFresh() },
-                                    onSignOut = { signOutUser(credentialManager, scope) },
+                                    onSignOut = onRequestSignOut,
                                     updateAvailableVersion = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease?.normalizedVersion,
                                     autoUpdateEnabled = updatePrefs.autoCheckOnLaunch
                                 )
@@ -773,10 +963,6 @@ private fun AuthenticatedContraPayShell(
                     ?: AppUpdateManager.RELEASES_PAGE_URL
                 AppUpdateManager.openVerifiedUpdateUrl(context, targetUrl)
                     .onFailure { viewModel.showMessage("Could not open browser for update") }
-            },
-            onOpenVersionHistory = {
-                showAutoUpdateDialog = false
-                activeSubScreen = ProfileSubScreen.APP_UPDATE
             },
             onLater = {
                 showAutoUpdateDialog = false

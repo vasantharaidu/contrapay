@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteForever
@@ -88,7 +89,8 @@ enum class ProfileSubScreen {
     APP_UPDATE,
     CRASH_DIAGNOSIS,
     HELP,
-    FEEDBACK
+    FEEDBACK,
+    ADMIN_CONSOLE
 }
 
 @Composable
@@ -226,7 +228,7 @@ fun ProfileScreen(
         item(key = "menu_app_update") {
             ProfileMenuCard(
                 icon = Icons.Default.SystemUpdate,
-                title = "App Updates & Version History",
+                title = "App Update",
                 subtitle = if (updateAvailableVersion != null) {
                     "Update ready: v$updateAvailableVersion • Installed v${BuildConfig.VERSION_NAME}"
                 } else {
@@ -281,6 +283,18 @@ fun ProfileScreen(
                 badge = "Reset",
                 onClick = { showClearDataConfirm = true },
                 testTag = "menu_clear_all_data"
+            )
+        }
+
+        item(key = "menu_admin_portal") {
+            ProfileMenuCard(
+                icon = Icons.Default.AdminPanelSettings,
+                title = "Admin Login",
+                subtitle = "Restricted administrator console for repository data, releases & diagnostics",
+                badge = "Admin",
+                badgeTone = BadgeTone.CONTRA,
+                onClick = { onOpenSubScreen(ProfileSubScreen.ADMIN_CONSOLE) },
+                testTag = "menu_admin_portal"
             )
         }
 
@@ -482,16 +496,11 @@ fun FinancialStatementsSubScreen(
     }
     var selectedMonth by remember(data.currentMonthKey) { mutableStateOf(data.currentMonthKey) }
 
-    val filteredEntries = remember(data.entries, selectedMonth) {
-        if (selectedMonth == "ALL") data.entries
-        else data.entries.filter { monthFmt.format(Date(it.entryDateMillis)) == selectedMonth }
+    val periodBalances = remember(data, selectedMonth) {
+        StatementExporter.computePeriodBalances(data, selectedMonth)
     }
-    val periodCredits = remember(filteredEntries) {
-        filteredEntries.filter { it.entryTypeEnum == EntryType.CREDIT_VARAVU }.sumOf { it.amountPaise }
-    }
-    val periodDebits = remember(filteredEntries) {
-        filteredEntries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
-    }
+    val periodCredits = periodBalances.periodCreditsPaise
+    val periodDebits = periodBalances.periodDebitsPaise
     val periodNetFlow = periodCredits - periodDebits
 
     Scaffold(
@@ -539,7 +548,7 @@ fun FinancialStatementsSubScreen(
                 ContraCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -550,15 +559,50 @@ fun FinancialStatementsSubScreen(
                                 text = if (selectedMonth == "ALL") "All-Time Reconciliation" else "Reconciliation ($selectedMonth)",
                                 style = MaterialTheme.typography.titleMedium
                             )
-                            SemanticStatusPill(label = "${filteredEntries.size} Entries", tone = BadgeTone.CONTRA)
+                            SemanticStatusPill(label = "${periodBalances.rows.size} Entries", tone = BadgeTone.CONTRA)
                         }
-                        Text(
-                            text = "Net Worth: ${ContraPaiseEngine.formatInr(data.netPosition.netWorthPaise)}",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
+
+                        // Opening & Closing Balance Row (reconciled identically across PDF, Excel & CSV)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Opening Balance",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = ContraPaiseEngine.formatInr(periodBalances.openingBalancePaise),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Closing Balance",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = ContraPaiseEngine.formatInr(periodBalances.closingBalancePaise),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -586,7 +630,7 @@ fun FinancialStatementsSubScreen(
                             }
                         }
                         Text(
-                            text = "Includes ${data.wallets.size} wallets, ${data.budgets.size} budgets, ${data.bills.size} recurring bills, ${data.contraSummaries.size} contra contacts, and ${data.groups.size} active groups.",
+                            text = "Opening, Running & Closing Balances are included in Excel (.xlsx), PDF, and CSV statements. Includes ${data.wallets.size} wallets, ${data.budgets.size} budgets, ${data.bills.size} recurring bills, and ${data.contraSummaries.size} contra contacts.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -608,12 +652,12 @@ fun FinancialStatementsSubScreen(
                             Text("Executive Excel Reconciliation (.xlsx)", style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
-                            text = "Generates a styled 5-sheet Excel workbook with live =SUM() formulas, frozen headers, Indian Rupee (₹) formatting, and full reconciliation across:",
+                            text = "Generates a styled 5-sheet Excel workbook with Opening & Closing balances, chronological running balance formulas, frozen headers, and Indian Rupee (₹) formatting:",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "• Executive Summary & Wallet Reconciliation\n• Monthly Expenses Cashbook (Varavu & Selavu)\n• Budgets & Recurring (Budget vs Actual Paid)\n• Contra Net-Off & Mutual IOU Reconciliation\n• Shared Groups Directory",
+                            text = "• Executive Summary & Wallet Opening/Closing Reconciliation\n• Monthly Cashbook with Opening, Running & Closing Balances\n• Budgets & Recurring (Budget vs Spent & Remaining)\n• Contra Net-Off & Mutual IOU Reconciliation\n• Shared Groups Directory",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -648,7 +692,7 @@ fun FinancialStatementsSubScreen(
                 ) {
                     FilledTonalButton(
                         onClick = {
-                            StatementExporter.exportCsvAndShare(context, ownerName, filteredEntries)
+                            StatementExporter.exportCsvAndShare(context, ownerName, selectedMonth, data)
                                 .onSuccess { onShowMessage("Exported $it") }
                                 .onFailure { onShowMessage(it.localizedMessage ?: "CSV export failed") }
                         },
@@ -664,7 +708,7 @@ fun FinancialStatementsSubScreen(
 
                     FilledTonalButton(
                         onClick = {
-                            StatementExporter.exportPdfAndShare(context, ownerName, data.netPosition, filteredEntries)
+                            StatementExporter.exportPdfAndShare(context, ownerName, selectedMonth, data)
                                 .onSuccess { onShowMessage("Exported $it") }
                                 .onFailure { onShowMessage(it.localizedMessage ?: "PDF export failed") }
                         },

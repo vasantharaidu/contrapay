@@ -727,5 +727,82 @@ test("11. UserFeedback: owner create/list/delete succeeds; invalid rating or cro
   await assertSucceeds(fbRef.delete());
 });
 
+test("12. AdminConfig: verified admin email succeeds; non-admin, unverified email, and list/delete fail", async () => {
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "vasantharaidu@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const unverifiedAdminDb = testEnv
+    .authenticatedContext("admin_uid_unverified", {
+      email: "vasantharaidu@gmail.com",
+      email_verified: false,
+    })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  const saltHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const hashHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const created = pastDate();
+
+  // Regular user and unverified email are denied creating or reading adminConfig
+  await assertFails(
+    aliceDb.collection("adminConfig").doc("primary").set({
+      adminUid: ALICE_UID,
+      adminEmail: "vasantharaidu@gmail.com",
+      passcodeSalt: saltHex,
+      passcodeHash: hashHex,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    unverifiedAdminDb.collection("adminConfig").doc("primary").set({
+      adminUid: "admin_uid_unverified",
+      adminEmail: "vasantharaidu@gmail.com",
+      passcodeSalt: saltHex,
+      passcodeHash: hashHex,
+      updatedAt: created,
+    })
+  );
+
+  // Verified admin creates, reads, and updates primary adminConfig
+  await assertSucceeds(
+    adminDb.collection("adminConfig").doc("primary").set({
+      adminUid: "admin_uid_001",
+      adminEmail: "vasantharaidu@gmail.com",
+      passcodeSalt: saltHex,
+      passcodeHash: hashHex,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(adminDb.collection("adminConfig").doc("primary").get());
+
+  const newHashHex = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+  await assertSucceeds(
+    adminDb.collection("adminConfig").doc("primary").update({
+      passcodeHash: newHashHex,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Non-admin read denied, admin list and delete denied, invalid hash length denied
+  await assertFails(aliceDb.collection("adminConfig").doc("primary").get());
+  await assertFails(adminDb.collection("adminConfig").get());
+  await assertFails(adminDb.collection("adminConfig").doc("primary").delete());
+  await assertFails(
+    adminDb.collection("adminConfig").doc("primary").update({
+      passcodeHash: "short_not_sha256",
+      updatedAt: pastDate(),
+    })
+  );
+});
+
+
 
 

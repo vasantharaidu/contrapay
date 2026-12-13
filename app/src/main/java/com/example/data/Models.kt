@@ -419,6 +419,17 @@ data class UserFeedback(
     val categoryEnum: FeedbackCategory get() = FeedbackCategory.fromRaw(category)
 }
 
+@Keep
+@IgnoreExtraProperties
+data class AdminConfig(
+    @DocumentId val id: String = "primary",
+    val adminUid: String = "",
+    val adminEmail: String = "",
+    val passcodeSalt: String = "",
+    val passcodeHash: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 internal fun Map<String, Any?>.toFirestorePayload(): Map<String, Any> {
     val result = LinkedHashMap<String, Any>()
     for ((k, v) in this) {

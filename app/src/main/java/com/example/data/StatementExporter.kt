@@ -8,24 +8,148 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.example.domain.ContraPaiseEngine
-import com.example.domain.NetPositionSummary
+import com.example.viewmodel.ContraDashboardData
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class StatementLedgerRow(
+    val entry: LedgerEntry,
+    val creditPaise: Long,
+    val debitPaise: Long,
+    val runningBalancePaise: Long
+)
+
+data class WalletPeriodBalance(
+    val wallet: AccountWallet,
+    val openingBalancePaise: Long,
+    val periodCreditsPaise: Long,
+    val periodDebitsPaise: Long,
+    val closingBalancePaise: Long
+)
+
+data class PeriodBalanceSummary(
+    val periodKey: String,
+    val periodLabel: String,
+    val openingBalancePaise: Long,
+    val periodCreditsPaise: Long,
+    val periodDebitsPaise: Long,
+    val closingBalancePaise: Long,
+    val rows: List<StatementLedgerRow>,
+    val walletBalances: List<WalletPeriodBalance>
+)
+
 object StatementExporter {
 
     private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     private val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale("en", "IN"))
+    private val monthKeyFormatter = SimpleDateFormat("yyyy-MM", Locale.US)
     private val fileStampFormatter = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US)
+
+    /**
+     * Single source of truth for period Opening Balance, chronological Running Balance,
+     * and Closing Balance across PDF, Excel (.xlsx), CSV, and UI Preview.
+     * All calculations stay in exact Long paise.
+     */
+    fun computePeriodBalances(
+        data: ContraDashboardData,
+        monthKey: String
+    ): PeriodBalanceSummary {
+        val isAllTime = monthKey == "ALL"
+        val periodLabel = if (isAllTime) "All Time" else monthKey
+
+        val sortedAll = data.entries.sortedWith(
+            compareBy<LedgerEntry> { it.entryDateMillis }.thenBy { it.createdAt?.seconds ?: 0L }
+        )
+
+        val priorEntries = if (isAllTime) {
+            emptyList()
+        } else {
+            sortedAll.filter { monthKeyFormatter.format(Date(it.entryDateMillis)) < monthKey }
+        }
+
+        val periodEntries = if (isAllTime) {
+            sortedAll
+        } else {
+            sortedAll.filter { monthKeyFormatter.format(Date(it.entryDateMillis)) == monthKey }
+        }
+
+        val baseOpeningPaise = data.wallets.sumOf { it.wallet.openingBalancePaise }
+        val priorCredits = priorEntries
+            .filter { it.entryTypeEnum == EntryType.CREDIT_VARAVU }
+            .sumOf { it.amountPaise }
+        val priorDebits = priorEntries
+            .filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
+            .sumOf { it.amountPaise }
+
+        val openingBalancePaise = baseOpeningPaise + priorCredits - priorDebits
+
+        var running = openingBalancePaise
+        var periodCredits = 0L
+        var periodDebits = 0L
+
+        val ledgerRows = periodEntries.map { entry ->
+            val credit = if (entry.entryTypeEnum == EntryType.CREDIT_VARAVU) entry.amountPaise else 0L
+            val debit = if (entry.entryTypeEnum == EntryType.DEBIT_SELAVU) entry.amountPaise else 0L
+            periodCredits += credit
+            periodDebits += debit
+            running = running + credit - debit
+            StatementLedgerRow(
+                entry = entry,
+                creditPaise = credit,
+                debitPaise = debit,
+                runningBalancePaise = running
+            )
+        }
+
+        val closingBalancePaise = openingBalancePaise + periodCredits - periodDebits
+
+        val walletBalances = data.wallets.map { ws ->
+            val wId = ws.wallet.id
+            val wPriorCred = priorEntries
+                .filter { it.walletId == wId && it.entryTypeEnum == EntryType.CREDIT_VARAVU }
+                .sumOf { it.amountPaise }
+            val wPriorDeb = priorEntries
+                .filter { it.walletId == wId && it.entryTypeEnum == EntryType.DEBIT_SELAVU }
+                .sumOf { it.amountPaise }
+            val wOpening = ws.wallet.openingBalancePaise + wPriorCred - wPriorDeb
+
+            val wPeriodCred = periodEntries
+                .filter { it.walletId == wId && it.entryTypeEnum == EntryType.CREDIT_VARAVU }
+                .sumOf { it.amountPaise }
+            val wPeriodDeb = periodEntries
+                .filter { it.walletId == wId && it.entryTypeEnum == EntryType.DEBIT_SELAVU }
+                .sumOf { it.amountPaise }
+            val wClosing = wOpening + wPeriodCred - wPeriodDeb
+
+            WalletPeriodBalance(
+                wallet = ws.wallet,
+                openingBalancePaise = wOpening,
+                periodCreditsPaise = wPeriodCred,
+                periodDebitsPaise = wPeriodDeb,
+                closingBalancePaise = wClosing
+            )
+        }
+
+        return PeriodBalanceSummary(
+            periodKey = monthKey,
+            periodLabel = periodLabel,
+            openingBalancePaise = openingBalancePaise,
+            periodCreditsPaise = periodCredits,
+            periodDebitsPaise = periodDebits,
+            closingBalancePaise = closingBalancePaise,
+            rows = ledgerRows,
+            walletBalances = walletBalances
+        )
+    }
 
     fun exportMonthlyExcelAndShare(
         context: Context,
         ownerName: String,
         monthKey: String,
-        data: com.example.viewmodel.ContraDashboardData
+        data: ContraDashboardData
     ): Result<String> {
         return try {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -59,17 +183,44 @@ object StatementExporter {
     fun exportCsvAndShare(
         context: Context,
         ownerName: String,
-        entries: List<LedgerEntry>
+        monthKey: String,
+        data: ContraDashboardData
     ): Result<String> {
         return try {
+            val summary = computePeriodBalances(data, monthKey)
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val file = File(exportDir, "ContraPay_Statement_${fileStampFormatter.format(Date())}.csv")
+            val safePeriod = monthKey.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val file = File(exportDir, "ContraPay_Statement_${safePeriod}_${fileStampFormatter.format(Date())}.csv")
+
             val sb = StringBuilder()
-            sb.appendLine("Date,Title,Type,Category,Wallet,Contact,ContraDirection,Status,AmountPaise,AmountINR,Note")
-            entries.forEach { e ->
+            sb.appendLine("Date,Title,Type,Category,Wallet,Contact,ContraDirection,Status,CreditINR,DebitINR,RunningBalanceINR,AmountPaise,RunningBalancePaise,Note")
+
+            // Opening Balance row
+            sb.appendLine(
+                listOf(
+                    csvEscape(summary.periodLabel),
+                    csvEscape("OPENING BALANCE (Brought Forward)"),
+                    "OPENING_BALANCE",
+                    "",
+                    "All Wallets",
+                    "",
+                    "NONE",
+                    "BROUGHT_FORWARD",
+                    "",
+                    "",
+                    csvEscape(ContraPaiseEngine.formatInr(summary.openingBalancePaise)),
+                    summary.openingBalancePaise.toString(),
+                    summary.openingBalancePaise.toString(),
+                    csvEscape("Opening balance for ${summary.periodLabel}")
+                ).joinToString(",")
+            )
+
+            // Chronological ledger entries with Running Balance
+            summary.rows.forEach { r ->
+                val e = r.entry
                 val date = dateFormatter.format(Date(e.entryDateMillis))
                 val row = listOf(
-                    date,
+                    csvEscape(date),
                     csvEscape(e.title),
                     e.entryType,
                     e.category,
@@ -77,14 +228,38 @@ object StatementExporter {
                     csvEscape(e.contactName.orEmpty()),
                     e.contraDirection,
                     e.settlementStatus,
+                    if (r.creditPaise > 0L) csvEscape(ContraPaiseEngine.formatInr(r.creditPaise)) else "",
+                    if (r.debitPaise > 0L) csvEscape(ContraPaiseEngine.formatInr(r.debitPaise)) else "",
+                    csvEscape(ContraPaiseEngine.formatInr(r.runningBalancePaise)),
                     e.amountPaise.toString(),
-                    csvEscape(ContraPaiseEngine.formatInr(e.amountPaise)),
+                    r.runningBalancePaise.toString(),
                     csvEscape(e.note.orEmpty())
                 ).joinToString(",")
                 sb.appendLine(row)
             }
+
+            // Closing Balance row
+            sb.appendLine(
+                listOf(
+                    csvEscape(summary.periodLabel),
+                    csvEscape("CLOSING BALANCE (Carried Forward)"),
+                    "CLOSING_BALANCE",
+                    "",
+                    "All Wallets",
+                    "",
+                    "NONE",
+                    "CARRIED_FORWARD",
+                    csvEscape(ContraPaiseEngine.formatInr(summary.periodCreditsPaise)),
+                    csvEscape(ContraPaiseEngine.formatInr(summary.periodDebitsPaise)),
+                    csvEscape(ContraPaiseEngine.formatInr(summary.closingBalancePaise)),
+                    summary.closingBalancePaise.toString(),
+                    summary.closingBalancePaise.toString(),
+                    csvEscape("Opening + Credits - Debits (${summary.rows.size} entries)")
+                ).joinToString(",")
+            )
+
             file.writeText(sb.toString())
-            shareFile(context, file, "text/csv", "ContraPay CSV Statement ($ownerName)")
+            shareFile(context, file, "text/csv", "ContraPay CSV Statement ($ownerName - ${summary.periodLabel})")
             Result.success(file.name)
         } catch (e: Exception) {
             Result.failure(e)
@@ -94,12 +269,15 @@ object StatementExporter {
     fun exportPdfAndShare(
         context: Context,
         ownerName: String,
-        netPosition: NetPositionSummary,
-        entries: List<LedgerEntry>
+        monthKey: String,
+        data: ContraDashboardData
     ): Result<String> {
         return try {
+            val summary = computePeriodBalances(data, monthKey)
+            val netPosition = data.netPosition
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val file = File(exportDir, "ContraPay_Statement_${fileStampFormatter.format(Date())}.pdf")
+            val safePeriod = monthKey.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val file = File(exportDir, "ContraPay_Statement_${safePeriod}_${fileStampFormatter.format(Date())}.pdf")
 
             val document = PdfDocument()
             val pageWidth = 595
@@ -111,74 +289,151 @@ object StatementExporter {
 
             val titlePaint = Paint().apply {
                 color = Color.rgb(11, 31, 58)
-                textSize = 20f
+                textSize = 19f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val subPaint = Paint().apply {
                 color = Color.rgb(71, 85, 105)
-                textSize = 11f
+                textSize = 10.5f
             }
             val bodyPaint = Paint().apply {
                 color = Color.rgb(15, 23, 42)
-                textSize = 10.5f
+                textSize = 9.5f
             }
             val boldPaint = Paint().apply {
                 color = Color.rgb(15, 23, 42)
-                textSize = 11f
+                textSize = 10f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val creditPaint = Paint().apply {
+                color = Color.rgb(15, 118, 110)
+                textSize = 9.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val debitPaint = Paint().apply {
+                color = Color.rgb(185, 28, 28)
+                textSize = 9.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val dividerPaint = Paint().apply {
                 color = Color.rgb(203, 213, 225)
                 strokeWidth = 1f
             }
+            val bandFillPaint = Paint().apply {
+                color = Color.rgb(241, 245, 249)
+                style = Paint.Style.FILL
+            }
+            val highlightFillPaint = Paint().apply {
+                color = Color.rgb(224, 242, 254)
+                style = Paint.Style.FILL
+            }
 
-            var y = 48f
+            fun drawTableHeader(yStart: Float): Float {
+                canvas.drawRect(32f, yStart - 13f, pageWidth - 32f, yStart + 6f, bandFillPaint)
+                canvas.drawText("Date", 36f, yStart, boldPaint)
+                canvas.drawText("Description & Wallet", 104f, yStart, boldPaint)
+                canvas.drawText("Credit (+)", 320f, yStart, boldPaint)
+                canvas.drawText("Debit (-)", 400f, yStart, boldPaint)
+                canvas.drawText("Balance", 482f, yStart, boldPaint)
+                canvas.drawLine(32f, yStart + 6f, pageWidth - 32f, yStart + 6f, dividerPaint)
+                return yStart + 18f
+            }
+
+            fun ensureSpace(currentY: Float, needed: Float): Float {
+                if (currentY + needed <= pageHeight - 40f) return currentY
+                document.finishPage(page)
+                pageNumber++
+                pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+                page = document.startPage(pageInfo)
+                canvas = page.canvas
+                canvas.drawText("ContraPay Statement (${summary.periodLabel}) — Page $pageNumber", 36f, 36f, subPaint)
+                return drawTableHeader(56f)
+            }
+
+            var y = 44f
             canvas.drawText("ContraPay Financial Statement", 36f, y, titlePaint)
-            y += 20f
-            canvas.drawText("Account Holder: $ownerName  •  Generated ${dateFormatter.format(Date())}", 36f, y, subPaint)
-            y += 22f
-            canvas.drawLine(36f, y, pageWidth - 36f, y, dividerPaint)
-            y += 20f
-
-            canvas.drawText("Net Cash Position: ${ContraPaiseEngine.formatInr(netPosition.netWorthPaise)}", 36f, y, boldPaint)
-            canvas.drawText("Contra Netted: ${ContraPaiseEngine.formatInr(netPosition.totalContraNettedPaise)}", 310f, y, boldPaint)
             y += 18f
-            canvas.drawText("Receivables (Varavu): ${ContraPaiseEngine.formatInr(netPosition.totalReceivablesPaise)}", 36f, y, bodyPaint)
-            canvas.drawText("Payables (Selavu): ${ContraPaiseEngine.formatInr(netPosition.totalPayablesPaise)}", 310f, y, bodyPaint)
-            y += 24f
-            canvas.drawLine(36f, y, pageWidth - 36f, y, dividerPaint)
-            y += 18f
-
-            canvas.drawText("Date", 36f, y, boldPaint)
-            canvas.drawText("Description & Account", 110f, y, boldPaint)
-            canvas.drawText("Status", 360f, y, boldPaint)
-            canvas.drawText("Amount (INR)", 470f, y, boldPaint)
+            canvas.drawText(
+                "Account Holder: $ownerName  •  Period: ${summary.periodLabel}  •  Generated ${dateFormatter.format(Date())}",
+                36f,
+                y,
+                subPaint
+            )
             y += 14f
 
-            entries.forEach { entry ->
-                if (y > pageHeight - 54f) {
-                    document.finishPage(page)
-                    pageNumber++
-                    pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
-                    page = document.startPage(pageInfo)
-                    canvas = page.canvas
-                    y = 48f
-                }
-                canvas.drawLine(36f, y, pageWidth - 36f, y, dividerPaint)
-                y += 16f
+            // Highlighted Opening & Closing Balance Summary Card
+            canvas.drawRect(32f, y, pageWidth - 32f, y + 66f, highlightFillPaint)
+            canvas.drawLine(32f, y, pageWidth - 32f, y, dividerPaint)
+            canvas.drawLine(32f, y + 66f, pageWidth - 32f, y + 66f, dividerPaint)
+
+            val boxY1 = y + 18f
+            canvas.drawText("Opening Balance: ${ContraPaiseEngine.formatInr(summary.openingBalancePaise)}", 42f, boxY1, boldPaint)
+            canvas.drawText("Closing Balance: ${ContraPaiseEngine.formatInr(summary.closingBalancePaise)}", 312f, boxY1, boldPaint)
+
+            val boxY2 = y + 36f
+            canvas.drawText("Total Credits (+): ${ContraPaiseEngine.formatInr(summary.periodCreditsPaise)}", 42f, boxY2, creditPaint)
+            canvas.drawText("Total Debits (-): ${ContraPaiseEngine.formatInr(summary.periodDebitsPaise)}", 312f, boxY2, debitPaint)
+
+            val boxY3 = y + 54f
+            canvas.drawText("Net Cash Worth: ${ContraPaiseEngine.formatInr(netPosition.netWorthPaise)}", 42f, boxY3, bodyPaint)
+            canvas.drawText(
+                "Contra Rec: ${ContraPaiseEngine.formatInr(netPosition.totalReceivablesPaise)}  |  Pay: ${ContraPaiseEngine.formatInr(netPosition.totalPayablesPaise)}",
+                312f,
+                boxY3,
+                bodyPaint
+            )
+            y += 84f
+
+            // Ledger Table Header
+            y = drawTableHeader(y)
+
+            // Opening Balance Ledger Row
+            canvas.drawRect(32f, y - 12f, pageWidth - 32f, y + 6f, bandFillPaint)
+            canvas.drawText(summary.periodLabel.take(10), 36f, y, boldPaint)
+            canvas.drawText("OPENING BALANCE (Brought Forward)", 104f, y, boldPaint)
+            canvas.drawText("—", 320f, y, bodyPaint)
+            canvas.drawText("—", 400f, y, bodyPaint)
+            canvas.drawText(ContraPaiseEngine.formatInr(summary.openingBalancePaise), 482f, y, boldPaint)
+            canvas.drawLine(32f, y + 6f, pageWidth - 32f, y + 6f, dividerPaint)
+            y += 18f
+
+            // Chronological Transactions with Running Balance
+            summary.rows.forEach { row ->
+                y = ensureSpace(y, 24f)
+                val entry = row.entry
                 canvas.drawText(dateFormatter.format(Date(entry.entryDateMillis)), 36f, y, bodyPaint)
-                val desc = "${entry.title.take(32)} (${entry.walletName.take(12)})"
-                canvas.drawText(desc, 110f, y, bodyPaint)
-                canvas.drawText(entry.entryTypeEnum.enLabel.take(16), 360f, y, bodyPaint)
-                canvas.drawText(ContraPaiseEngine.formatInr(entry.amountPaise), 470f, y, boldPaint)
-                y += 8f
+                val desc = "${entry.title.take(26)} (${entry.walletName.take(10)})"
+                canvas.drawText(desc, 104f, y, bodyPaint)
+                if (row.creditPaise > 0L) {
+                    canvas.drawText(ContraPaiseEngine.formatInr(row.creditPaise), 320f, y, creditPaint)
+                } else {
+                    canvas.drawText("—", 320f, y, bodyPaint)
+                }
+                if (row.debitPaise > 0L) {
+                    canvas.drawText(ContraPaiseEngine.formatInr(row.debitPaise), 400f, y, debitPaint)
+                } else {
+                    canvas.drawText("—", 400f, y, bodyPaint)
+                }
+                canvas.drawText(ContraPaiseEngine.formatInr(row.runningBalancePaise), 482f, y, boldPaint)
+                canvas.drawLine(32f, y + 6f, pageWidth - 32f, y + 6f, dividerPaint)
+                y += 18f
             }
+
+            // Closing Balance Ledger Row
+            y = ensureSpace(y, 26f)
+            canvas.drawRect(32f, y - 12f, pageWidth - 32f, y + 8f, highlightFillPaint)
+            canvas.drawText(summary.periodLabel.take(10), 36f, y, boldPaint)
+            canvas.drawText("CLOSING BALANCE (${summary.rows.size} entries)", 104f, y, boldPaint)
+            canvas.drawText(ContraPaiseEngine.formatInr(summary.periodCreditsPaise), 320f, y, creditPaint)
+            canvas.drawText(ContraPaiseEngine.formatInr(summary.periodDebitsPaise), 400f, y, debitPaint)
+            canvas.drawText(ContraPaiseEngine.formatInr(summary.closingBalancePaise), 482f, y, boldPaint)
+            canvas.drawLine(32f, y + 8f, pageWidth - 32f, y + 8f, dividerPaint)
 
             document.finishPage(page)
             FileOutputStream(file).use { out -> document.writeTo(out) }
             document.close()
 
-            shareFile(context, file, "application/pdf", "ContraPay PDF Statement ($ownerName)")
+            shareFile(context, file, "application/pdf", "ContraPay PDF Statement ($ownerName - ${summary.periodLabel})")
             Result.success(file.name)
         } catch (e: Exception) {
             Result.failure(e)

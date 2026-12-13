@@ -143,7 +143,7 @@ private val CONTRAPAY_FAQS = listOf(
         id = "updates_reset",
         topic = "Getting Started",
         question = "How do App Updates and 'Clear All Data & Start Fresh' work?",
-        answer = "In Profile & Studio -> App Updates & Version History, toggle Auto-check updates on launch or tap 'Check for Updates Now' to install the latest release and view full version history. To start over with a clean slate, use 'Clear All Data & Start Fresh' in Profile."
+        answer = "In Profile & Studio -> App Update, toggle Auto-check updates on launch or tap 'Check for Updates Now' to stay on the latest version of ContraPay. To start over with a clean slate, use 'Clear All Data & Start Fresh' in Profile."
     )
 )
 

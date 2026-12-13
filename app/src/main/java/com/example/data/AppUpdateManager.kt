@@ -7,10 +7,38 @@ import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+
+data class GitHubCommitSummary(
+    val shaShort: String,
+    val message: String,
+    val author: String,
+    val dateLabel: String,
+    val htmlUrl: String
+)
+
+data class GitHubRepoOverview(
+    val fullName: String,
+    val description: String,
+    val defaultBranch: String,
+    val visibility: String,
+    val stars: Int,
+    val forks: Int,
+    val openIssues: Int,
+    val lastPushedAt: String,
+    val repoUrl: String,
+    val releasesUrl: String,
+    val actionsUrl: String,
+    val commitsUrl: String,
+    val remoteReleases: List<AppReleaseNote>,
+    val remoteTags: List<AppReleaseNote>,
+    val recentCommits: List<GitHubCommitSummary>,
+    val fetchedAtMillis: Long
+)
 
 data class AppReleaseNote(
     val versionName: String,
@@ -58,8 +86,11 @@ object AppUpdateManager {
     const val REPO_BASE_URL = "https://github.com/$REPO_OWNER/$REPO_NAME"
     const val RELEASES_PAGE_URL = "$REPO_BASE_URL/releases"
     const val ACTIONS_PAGE_URL = "$REPO_BASE_URL/actions"
+    const val COMMITS_PAGE_URL = "$REPO_BASE_URL/commits"
+    private const val REPO_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME"
     private const val RELEASES_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=20"
     private const val TAGS_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/tags?per_page=15"
+    private const val COMMITS_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/commits?per_page=10"
 
     val bundledVersionHistory: List<AppReleaseNote> = listOf(
         AppReleaseNote(
@@ -228,11 +259,11 @@ object AppUpdateManager {
                     latestVersion = newestRemote.normalizedVersion,
                     history = merged,
                     checkedAtMillis = now,
-                    detailNote = "Synced with GitHub Releases (${remoteReleases.size} published release(s))."
+                    detailNote = "You are running the latest version of ContraPay."
                 )
             }
 
-            // Fallback: check git tags if user pushed a version tag without creating a formal GitHub Release
+            // Fallback: check git tags if a version tag was pushed without a formal release
             val tags = fetchGitHubTags()
             val newestTag = tags.maxWithOrNull { x, y ->
                 compareVersions(x.versionName, y.versionName)
@@ -253,17 +284,89 @@ object AppUpdateManager {
                 latestVersion = normalizeVersion(currentVersion),
                 history = mergedWithTags,
                 checkedAtMillis = now,
-                detailNote = "You are running the latest release. Newer tagged releases will appear here automatically."
+                detailNote = "You are running the latest version of ContraPay."
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             UpdateCheckState.Error(
-                message = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Could not reach GitHub Releases. Check your internet connection and retry.",
+                message = "Could not check for updates right now. Please check your internet connection and try again.",
                 currentVersion = currentVersion,
                 history = bundledVersionHistory,
                 checkedAtMillis = now
             )
         }
+    }
+
+    /**
+     * Admin-only live GitHub repository, releases, tags, and recent commits inspector.
+     */
+    suspend fun fetchAdminGitHubOverview(): Result<GitHubRepoOverview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repoBody = httpGetJson(REPO_API_URL)
+            val repoObj = if (!repoBody.isNullOrBlank()) JSONObject(repoBody) else null
+            val fullName = repoObj?.optString("full_name").takeUnless { it.isNullOrBlank() }
+                ?: "$REPO_OWNER/$REPO_NAME"
+            val description = repoObj?.optString("description").takeUnless { it.isNullOrBlank() || it == "null" }
+                ?: "ContraPay Android household cashbook, budgets, bills & shared groups"
+            val defaultBranch = repoObj?.optString("default_branch").takeUnless { it.isNullOrBlank() } ?: "main"
+            val isPrivate = repoObj?.optBoolean("private", false) ?: false
+            val visibility = if (isPrivate) "Private" else "Public"
+            val stars = repoObj?.optInt("stargazers_count", 0) ?: 0
+            val forks = repoObj?.optInt("forks_count", 0) ?: 0
+            val openIssues = repoObj?.optInt("open_issues_count", 0) ?: 0
+            val pushedRaw = repoObj?.optString("pushed_at").orEmpty().trim()
+            val pushedLabel = if (pushedRaw.length >= 16) pushedRaw.substring(0, 16).replace("T", " ") + " UTC" else "Synced"
+
+            val releases = runCatching { fetchGitHubReleases() }.getOrDefault(emptyList())
+            val tags = runCatching { fetchGitHubTags() }.getOrDefault(emptyList())
+            val commits = runCatching { fetchGitHubCommits() }.getOrDefault(emptyList())
+
+            GitHubRepoOverview(
+                fullName = fullName,
+                description = description,
+                defaultBranch = defaultBranch,
+                visibility = visibility,
+                stars = stars,
+                forks = forks,
+                openIssues = openIssues,
+                lastPushedAt = pushedLabel,
+                repoUrl = REPO_BASE_URL,
+                releasesUrl = RELEASES_PAGE_URL,
+                actionsUrl = ACTIONS_PAGE_URL,
+                commitsUrl = COMMITS_PAGE_URL,
+                remoteReleases = releases,
+                remoteTags = tags,
+                recentCommits = commits,
+                fetchedAtMillis = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private fun fetchGitHubCommits(): List<GitHubCommitSummary> {
+        val body = httpGetJson(COMMITS_API_URL) ?: return emptyList()
+        val arr = JSONArray(body)
+        val result = mutableListOf<GitHubCommitSummary>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val sha = obj.optString("sha", "").trim()
+            val commitObj = obj.optJSONObject("commit") ?: continue
+            val rawMsg = commitObj.optString("message", "").trim()
+            val firstLine = rawMsg.lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { "Commit update" }
+            val authorObj = commitObj.optJSONObject("author")
+            val authorName = authorObj?.optString("name", "")?.trim().orEmpty().ifBlank { REPO_OWNER }
+            val dateRaw = authorObj?.optString("date", "")?.trim().orEmpty()
+            val dateLabel = if (dateRaw.length >= 10) dateRaw.substring(0, 10) else ""
+            val htmlUrl = obj.optString("html_url", "").takeIf { isVerifiedContraPayUrl(it) } ?: COMMITS_PAGE_URL
+            result.add(
+                GitHubCommitSummary(
+                    shaShort = sha.take(7).ifBlank { "HEAD" },
+                    message = firstLine,
+                    author = authorName,
+                    dateLabel = dateLabel,
+                    htmlUrl = htmlUrl
+                )
+            )
+        }
+        return result
     }
 
     private fun fetchGitHubReleases(): List<AppReleaseNote> {
@@ -350,7 +453,7 @@ object AppUpdateManager {
             } else if (code == 404) {
                 null
             } else {
-                throw IllegalStateException("GitHub API responded with HTTP $code")
+                throw IllegalStateException("Update service responded with HTTP $code")
             }
         } finally {
             conn.disconnect()

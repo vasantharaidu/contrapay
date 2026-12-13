@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
-import java.security.MessageDigest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,29 +21,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CompareArrows
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,13 +51,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -82,6 +80,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -151,6 +150,11 @@ fun attemptAutoSignIn(
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                try {
+                    Firebase.auth.currentUser?.getIdToken(true)?.await()
+                } catch (_: Exception) {
+                    // Best-effort token warm-up
+                }
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -169,7 +173,8 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: () -> Unit = {},
+    forceAccountChooser: Boolean = false
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context")
@@ -187,10 +192,22 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         try {
+            if (forceAccountChooser) {
+                try {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                } catch (_: Exception) {
+                    // Ignore if no prior cached credential state exists
+                }
+            }
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                try {
+                    Firebase.auth.currentUser?.getIdToken(true)?.await()
+                } catch (_: Exception) {
+                    // Best-effort warm-up so Firestore immediately receives the new auth token
+                }
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type received")
@@ -255,26 +272,35 @@ fun signOutUser(
     }
 }
 
+/**
+ * Clean, distraction-free Home / Entry screen showing strictly Sign-In methods,
+ * Create New Account, and Admin Login. Feature walkthrough runs step-by-step after sign-in.
+ */
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: (isNewAccountFlow: Boolean) -> Unit,
+    onAdminLoginClick: () -> Unit = {},
+    allowAutoSignIn: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val tokens = LocalContraSurfaceTokens.current
 
-    var isLoading by remember { mutableStateOf(false) }
+    var activeAction by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val isLoading = activeAction != null
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
+    LaunchedEffect(allowAutoSignIn) {
+        if (allowAutoSignIn) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { onAuthSuccess(false) },
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     Box(
@@ -287,122 +313,55 @@ fun AuthScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 480.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Surface(
-                shape = RoundedCornerShape(tokens.cornerRadius),
-                color = tokens.cardSurface,
-                border = BorderStroke(tokens.borderWidth, tokens.cardBorder)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_contrapay_hero_1797099022291),
-                        contentDescription = "ContraPay household accounting and mutual balance netting illustration",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp)
-                            .clip(RoundedCornerShape(topStart = tokens.cornerRadius, topEnd = tokens.cornerRadius)),
-                        contentScale = ContentScale.Crop
-                    )
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.auth_title),
-                            style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.auth_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Interactive Step-by-Step Instructions While Signing Up
-            var selectedGuideStep by remember { mutableIntStateOf(0) }
-            val signupSteps = remember {
-                listOf(
-                    Triple(
-                        "1. Sign In",
-                        Icons.Default.Security,
-                        "Tap 'Sign in with Google' below. ContraPay automatically creates your private encrypted cloud ledger and 4 starter wallets (Bank, Cash, UPI, Credit Card)."
-                    ),
-                    Triple(
-                        "2. Budgets",
-                        Icons.Default.CalendarMonth,
-                        "Set Monthly, Weekly, Daily (e.g. Newspaper with Spent & Remaining), or Occasion budgets (Marriage, Trip, Festival) — or repull last month with zero duplicates."
-                    ),
-                    Triple(
-                        "3. Scan Bills",
-                        Icons.Default.QrCodeScanner,
-                        "Scan UPI QR codes or paper bills to auto-fill expenses, attach receipt photos, track Online Purchases (Amazon/Flipkart), and tag who spent it."
-                    ),
-                    Triple(
-                        "4. Insights",
-                        Icons.Default.BarChart,
-                        "View Monthly & Yearly spending trend charts, compare who spent more or less in each budget, settle Contra IOUs via UPI, and export Excel reports."
-                    )
-                )
-            }
-
+            // Branded App Identity Card
             Surface(
                 shape = RoundedCornerShape(tokens.cornerRadius),
                 color = tokens.cardSurface,
                 border = BorderStroke(tokens.borderWidth, tokens.cardBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("signup_instructions_card")
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "How to Get Started (Quick Guide)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_contrapay_hero_1797099022291),
+                        contentDescription = "ContraPay app brand banner",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(190.dp)
+                            .clip(
+                                RoundedCornerShape(
+                                    topStart = tokens.cornerRadius,
+                                    topEnd = tokens.cornerRadius
+                                )
+                            ),
+                        contentScale = ContentScale.Crop
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        signupSteps.forEachIndexed { idx, (label, _, _) ->
-                            FilterChip(
-                                selected = selectedGuideStep == idx,
-                                onClick = { selectedGuideStep = idx },
-                                label = {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1
-                                    )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("signup_guide_step_$idx")
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.auth_title),
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = stringResource(R.string.auth_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                     }
-                    val (stepTitle, stepIcon, stepBody) = signupSteps[selectedGuideStep]
-                    AuthFeatureRow(
-                        icon = stepIcon,
-                        title = stepTitle,
-                        subtitle = stepBody
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Default.AccountBalanceWallet,
-                        title = "Paise-Exact INR Cashbook & Contra Net-Off",
-                        subtitle = "Pure Long paise math, English / Tamil / Tanglish support, 10 themes, plus full FAQ & Feedback right inside Home."
-                    )
                 }
             }
 
@@ -421,90 +380,173 @@ fun AuthScreen(
                 }
             }
 
-            Button(
-                onClick = {
-                    errorMessage = null
-                    isLoading = true
-                    onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {
-                            isLoading = false
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            isLoading = false
-                            errorMessage = msg
-                        },
-                        scope = scope,
-                        onAuthCancelled = {
-                            isLoading = false
-                        }
-                    )
-                },
-                enabled = !isLoading,
+            // Sign-In Methods & Create New Account Card ONLY
+            Surface(
                 shape = RoundedCornerShape(tokens.cornerRadius),
+                color = tokens.cardSurface,
+                border = BorderStroke(tokens.borderWidth, tokens.cardBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag("google_sign_in_button")
+                    .testTag("auth_methods_card")
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp
-                    )
-                } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(
-                        text = stringResource(R.string.auth_sign_in_google),
+                        text = "Sign In or Get Started",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+
+                    // 1. Existing Account Sign-In
+                    Button(
+                        onClick = {
+                            errorMessage = null
+                            activeAction = "SIGN_IN"
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    activeAction = null
+                                    onAuthSuccess(false)
+                                },
+                                onAuthError = { msg ->
+                                    activeAction = null
+                                    errorMessage = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = { activeAction = null },
+                                forceAccountChooser = false
+                            )
+                        },
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(tokens.cornerRadius),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("google_sign_in_button")
+                    ) {
+                        if (activeAction == "SIGN_IN") {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Login,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.auth_sign_in_google),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // 2. Create New Account (chooses/creates Google account & launches step-by-step Getting Started tour)
+                    FilledTonalButton(
+                        onClick = {
+                            errorMessage = null
+                            activeAction = "CREATE_ACCOUNT"
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    activeAction = null
+                                    onAuthSuccess(true)
+                                },
+                                onAuthError = { msg ->
+                                    activeAction = null
+                                    errorMessage = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = { activeAction = null },
+                                forceAccountChooser = true
+                            )
+                        },
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(tokens.cornerRadius),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("create_new_account_button")
+                    ) {
+                        if (activeAction == "CREATE_ACCOUNT") {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Create New Account",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "OR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                    }
+
+                    // 3. Separate Administrator Sign-In
+                    OutlinedButton(
+                        onClick = onAdminLoginClick,
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(tokens.cornerRadius),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_login_entry_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AdminPanelSettings,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Admin Login",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
             Text(
                 text = stringResource(R.string.auth_offline_note),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-    }
-}
-
-@Composable
-private fun AuthFeatureRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
