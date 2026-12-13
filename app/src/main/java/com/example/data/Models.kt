@@ -273,6 +273,9 @@ data class MonthlyBudget(
     val budgetPeriod: String = BudgetPeriod.MONTHLY.name,
     val occasionType: String = OccasionType.NONE.name,
     val weekKey: String? = null,
+    val dueDayOfMonth: Int? = null,
+    val reminderEnabled: Boolean = false,
+    val reminderDaysBefore: Int = 2,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -299,6 +302,8 @@ data class RecurringBill(
     val lastPaidMonthKey: String? = null,
     val lastActualPaidPaise: Long? = null,
     val active: Boolean = true,
+    val reminderEnabled: Boolean = false,
+    val reminderDaysBefore: Int = 2,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

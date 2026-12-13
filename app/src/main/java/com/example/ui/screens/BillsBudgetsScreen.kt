@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,16 +21,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
@@ -40,10 +48,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AccountWallet
 import com.example.data.BillFrequency
 import com.example.data.BudgetPeriod
+import com.example.data.BudgetReminderHelper
+import com.example.data.DueReminderItem
 import com.example.data.LedgerCategory
 import com.example.data.MonthlyBudget
 import com.example.data.OccasionType
@@ -88,7 +101,10 @@ fun BillsBudgetsScreen(
         period: BudgetPeriod,
         occasionType: OccasionType,
         title: String?,
-        weekKey: String?
+        weekKey: String?,
+        dueDayOfMonth: Int?,
+        reminderEnabled: Boolean,
+        reminderDaysBefore: Int
     ) -> Unit,
     onCopyMonthlyBudgets: (sourceMonthKey: String, targetMonthKey: String) -> Unit,
     onAddExpenseForBudget: (MonthlyBudget) -> Unit,
@@ -102,7 +118,9 @@ fun BillsBudgetsScreen(
         wallet: AccountWallet,
         payeeUpiId: String?,
         frequency: BillFrequency,
-        active: Boolean
+        active: Boolean,
+        reminderEnabled: Boolean,
+        reminderDaysBefore: Int
     ) -> Unit,
     onMarkBillPaid: (RecurringBill, Long) -> Unit,
     onLogDailySpend: (RecurringBill, Long, String?) -> Unit,
@@ -117,6 +135,21 @@ fun BillsBudgetsScreen(
     val todayDay = remember { Calendar.getInstance().get(Calendar.DAY_OF_MONTH) }
     val todayWeekday = remember { BillFrequency.todayWeekdayOneToSeven() }
     val currentWeekKey = remember { BillFrequency.currentWeekKey() }
+
+    val dueReminders = remember(data.budgets, data.bills, data.currentMonthKey) {
+        BudgetReminderHelper.computeDueReminders(data.budgets, data.bills, data.currentMonthKey)
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val sent = BudgetReminderHelper.postSummaryNotificationIfDue(context, dueReminders)
+            onShowMessage(if (sent) "Payment reminder notification sent" else "Notifications enabled for due reminders")
+        } else {
+            onShowMessage("Notification permission denied — use Calendar alert or in-app reminder banner")
+        }
+    }
 
     val availableMonths = remember(data.budgets, data.currentMonthKey) {
         val fmt = SimpleDateFormat("yyyy-MM", Locale.US)
@@ -206,6 +239,40 @@ fun BillsBudgetsScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("Charts")
                 }
+            }
+        }
+
+        // Due & Upcoming Payment Reminders Card (for any budgeted item or bill with reminders enabled)
+        if (dueReminders.isNotEmpty()) {
+            item(key = "due_reminders_banner") {
+                DuePaymentRemindersCard(
+                    reminders = dueReminders,
+                    onActOnReminder = { item ->
+                        when {
+                            item.sourceBill != null -> payingBill = item.sourceBill
+                            item.sourceBudget != null -> onAddExpenseForBudget(item.sourceBudget)
+                        }
+                    },
+                    onAddToCalendar = { item ->
+                        BudgetReminderHelper.openCalendarReminderIntent(
+                            context = context,
+                            title = item.title,
+                            amountPaise = item.amountPaise,
+                            dueDayOfMonth = item.dueDayOfMonth,
+                            reminderDaysBefore = item.reminderDaysBefore
+                        ).onFailure {
+                            onShowMessage("No Calendar app available on device")
+                        }
+                    },
+                    onNotifyNow = {
+                        if (BudgetReminderHelper.hasNotificationPermission(context)) {
+                            val sent = BudgetReminderHelper.postSummaryNotificationIfDue(context, dueReminders)
+                            onShowMessage(if (sent) "Payment reminder notification sent" else "Could not post notification")
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
             }
         }
 
@@ -339,6 +406,16 @@ fun BillsBudgetsScreen(
                         showBudgetDialog = true
                     },
                     onAddExpense = { onAddExpenseForBudget(item.budget) },
+                    onAddCalendarAlert = {
+                        val dueDay = item.budget.dueDayOfMonth ?: 5
+                        BudgetReminderHelper.openCalendarReminderIntent(
+                            context = context,
+                            title = item.budget.displayTitle,
+                            amountPaise = item.remainingPaise.coerceAtLeast(0L).takeIf { it > 0L } ?: item.budget.limitPaise,
+                            dueDayOfMonth = dueDay,
+                            reminderDaysBefore = item.budget.reminderDaysBefore
+                        ).onFailure { onShowMessage("No Calendar app detected") }
+                    },
                     onDelete = { onDeleteBudget(item.budget.id) }
                 )
             }
@@ -681,8 +758,12 @@ fun BillsBudgetsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(bill.title, style = MaterialTheme.typography.titleMedium)
+                                    val reminderTag = if (bill.reminderEnabled) {
+                                        val lead = if (bill.reminderDaysBefore == 0) "on due day" else "${bill.reminderDaysBefore}d before"
+                                        " • Remind $lead"
+                                    } else ""
                                     Text(
-                                        text = "${bill.frequencyEnum.displayName} • ${bill.walletName}",
+                                        text = "${bill.frequencyEnum.displayName} • ${bill.walletName}$reminderTag",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -762,6 +843,24 @@ fun BillsBudgetsScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
+                                if (bill.reminderEnabled) {
+                                    IconButton(
+                                        onClick = {
+                                            BudgetReminderHelper.openCalendarReminderIntent(
+                                                context = context,
+                                                title = bill.title,
+                                                amountPaise = bill.amountPaise,
+                                                dueDayOfMonth = bill.dueDayOfMonth,
+                                                reminderDaysBefore = bill.reminderDaysBefore
+                                            ).onFailure { onShowMessage("No Calendar app detected") }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.EventAvailable,
+                                            contentDescription = "Add calendar reminder for ${bill.title}"
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = {
                                         editingBill = bill
@@ -793,8 +892,8 @@ fun BillsBudgetsScreen(
                 showBudgetDialog = false
                 editingBudget = null
             },
-            onSave = { id, cat, limitPaise, threshold, mKey, period, occ, title, wKey ->
-                onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey)
+            onSave = { id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays ->
+                onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays)
                 showBudgetDialog = false
                 editingBudget = null
             }
@@ -811,8 +910,8 @@ fun BillsBudgetsScreen(
                 editingBill = null
                 billPreset = null
             },
-            onSave = { title, cat, amountPaise, dueDay, wallet, upi, freq ->
-                onSaveBill(editingBill?.id, title, cat, amountPaise, dueDay, wallet, upi, freq, true)
+            onSave = { title, cat, amountPaise, dueDay, wallet, upi, freq, remEnabled, remDays ->
+                onSaveBill(editingBill?.id, title, cat, amountPaise, dueDay, wallet, upi, freq, true, remEnabled, remDays)
                 showBillDialog = false
                 editingBill = null
                 billPreset = null
@@ -887,10 +986,112 @@ private val HOUSEHOLD_ESSENTIAL_PRESETS = listOf(
 )
 
 @Composable
+private fun DuePaymentRemindersCard(
+    reminders: List<DueReminderItem>,
+    onActOnReminder: (DueReminderItem) -> Unit,
+    onAddToCalendar: (DueReminderItem) -> Unit,
+    onNotifyNow: () -> Unit
+) {
+    ContraCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("due_payment_reminders_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsActive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Due Payment Reminders (${reminders.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                TextButton(
+                    onClick = onNotifyNow,
+                    modifier = Modifier.testTag("send_due_reminders_notification_button")
+                ) {
+                    Text("Notify Now")
+                }
+            }
+
+            reminders.take(5).forEach { item ->
+                val tone = when {
+                    item.isOverdue -> BadgeTone.OWED
+                    item.isDueToday -> BadgeTone.AWAITING
+                    else -> BadgeTone.CONTRA
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${item.scheduleText} • ${ContraPaiseEngine.formatInr(item.amountPaise)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        SemanticStatusPill(
+                            label = when {
+                                item.isOverdue -> "Overdue"
+                                item.isDueToday -> "Today"
+                                else -> "In ${item.daysUntilDue}d"
+                            },
+                            tone = tone
+                        )
+                        IconButton(onClick = { onAddToCalendar(item) }) {
+                            Icon(
+                                imageVector = Icons.Default.EventAvailable,
+                                contentDescription = "Add ${item.title} reminder to Calendar"
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { onActOnReminder(item) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(if (item.isBudget) "Log" else "Pay")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BudgetProgressCard(
     item: CategoryBudgetProgress,
     onEdit: () -> Unit,
     onAddExpense: () -> Unit,
+    onAddCalendarAlert: () -> Unit,
     onDelete: () -> Unit
 ) {
     val tokens = LocalContraSurfaceTokens.current
@@ -940,6 +1141,42 @@ private fun BudgetProgressCard(
                     )
                 }
                 SemanticStatusPill(label = statusLabel, tone = tone)
+            }
+
+            if (item.budget.reminderEnabled && item.budget.dueDayOfMonth != null) {
+                val leadText = if (item.budget.reminderDaysBefore == 0) {
+                    "on due day"
+                } else {
+                    "${item.budget.reminderDaysBefore}d before"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Alarm,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Due Day ${item.budget.dueDayOfMonth} • Remind $leadText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onAddCalendarAlert,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("Calendar", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
             // Explicit Budget, Spent, and Remaining metrics strip
@@ -994,7 +1231,7 @@ private fun BudgetProgressCard(
                     onClick = onAddExpense,
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .height(44.dp)
                         .testTag("add_expense_budget_${item.budget.id}")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1021,10 +1258,16 @@ private fun AddBillDialog(
     existingBill: RecurringBill? = null,
     preset: RecurringBillPreset? = null,
     onDismiss: () -> Unit,
-    onSave: (String, LedgerCategory, Long, Int, AccountWallet, String?, BillFrequency) -> Unit
+    onSave: (String, LedgerCategory, Long, Int, AccountWallet, String?, BillFrequency, Boolean, Int) -> Unit
 ) {
+    val context = LocalContext.current
     val categories = remember { LedgerCategory.entries.filter { it.budgetEligible } }
+    val reminderLeadOptions = remember { listOf(0, 1, 2, 3, 5) }
     val isEditing = existingBill != null
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* handled gracefully */ }
 
     var title by remember(existingBill?.id, preset) {
         mutableStateOf(existingBill?.title ?: preset?.title ?: "")
@@ -1068,6 +1311,12 @@ private fun AddBillDialog(
                 ?: BillFrequency.MONTHLY
         )
     }
+    var reminderEnabled by remember(existingBill?.id, preset) {
+        mutableStateOf(existingBill?.reminderEnabled ?: (selectedFreq != BillFrequency.DAILY))
+    }
+    var reminderDaysBefore by remember(existingBill?.id) {
+        mutableIntStateOf((existingBill?.reminderDaysBefore ?: 2).coerceIn(0, 14))
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -1083,7 +1332,10 @@ private fun AddBillDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(BillFrequency.entries) { f ->
                         FilterChip(
@@ -1150,6 +1402,57 @@ private fun AddBillDialog(
                         }
                     }
                 }
+
+                if (selectedFreq != BillFrequency.DAILY) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Remind on or before due date",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = reminderEnabled,
+                                    onCheckedChange = { enabled ->
+                                        reminderEnabled = enabled
+                                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            !BudgetReminderHelper.hasNotificationPermission(context)
+                                        ) {
+                                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("bill_reminder_switch")
+                                )
+                            }
+                            if (reminderEnabled) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(reminderLeadOptions) { days ->
+                                        val label = if (days == 0) "On due day" else "${days}d before"
+                                        FilterChip(
+                                            selected = reminderDaysBefore == days,
+                                            onClick = { reminderDaysBefore = days },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("bill_remind_days_$days")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = payeeUpi,
                     onValueChange = { payeeUpi = it },
@@ -1200,7 +1503,9 @@ private fun AddBillDialog(
                             dueDay,
                             selectedWallet,
                             payeeUpi.trim().takeIf { it.isNotEmpty() },
-                            selectedFreq
+                            selectedFreq,
+                            if (selectedFreq == BillFrequency.DAILY) false else reminderEnabled,
+                            reminderDaysBefore
                         )
                     }
                 },

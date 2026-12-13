@@ -119,6 +119,9 @@
         "budgetPeriod": { "type": "string", "enum": ["MONTHLY", "WEEKLY", "OCCASION"], "description": "Budget cadence: Monthly, Weekly, or specific Occasion/Event." },
         "occasionType": { "type": "string", "enum": ["NONE", "MARRIAGE", "TRIP", "FESTIVAL", "HOME_EVENT", "CUSTOM"], "description": "Occasion category when budgetPeriod is OCCASION." },
         "weekKey": { "type": "string", "description": "Optional YYYY-Www ISO week key when budgetPeriod is WEEKLY." },
+        "dueDayOfMonth": { "type": "integer", "description": "Optional payment due day of month (1..31) for budgeted item reminders." },
+        "reminderEnabled": { "type": "boolean", "description": "Optional flag enabling due-date reminders on or before the due date." },
+        "reminderDaysBefore": { "type": "integer", "description": "Optional number of days before due date to remind (0..14)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
@@ -145,6 +148,8 @@
         "lastPaidMonthKey": { "type": "string", "description": "Optional YYYY-MM or YYYY-Www string of last paid cycle." },
         "lastActualPaidPaise": { "type": "integer", "description": "Optional actual amount paid in Long paise for the last paid cycle (compared against budgeted amountPaise)." },
         "active": { "type": "boolean", "description": "Whether the recurring bill is active." },
+        "reminderEnabled": { "type": "boolean", "description": "Optional flag enabling due-date payment reminders on or before due date." },
+        "reminderDaysBefore": { "type": "integer", "description": "Optional number of days before due date to remind (0..14)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },

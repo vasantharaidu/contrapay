@@ -45,11 +45,21 @@ object RecurringBillImporter {
         return runCatching {
             val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
                 input.readBytes()
-            } ?: error("Could not read selected file")
+            } ?: error("Could not read selected file. Try saving the file to Downloads first.")
 
-            if (rawBytes.isEmpty()) error("Selected file is empty")
+            if (rawBytes.isEmpty()) error("Selected file is empty.")
 
-            // Detect .xlsx (ZIP magic bytes: 'P', 'K', 0x03, 0x04)
+            // Detect legacy binary .xls (OLE2 Compound Document: D0 CF 11 E0)
+            val isLegacyXls = rawBytes.size >= 4 &&
+                rawBytes[0] == 0xD0.toByte() &&
+                rawBytes[1] == 0xCF.toByte() &&
+                rawBytes[2] == 0x11.toByte() &&
+                rawBytes[3] == 0xE0.toByte()
+            if (isLegacyXls) {
+                error("Legacy .xls format is not supported. Please save the file as Excel (.xlsx) or CSV (.csv) and upload again.")
+            }
+
+            // Detect .xlsx (ZIP magic bytes: 'P', 'K')
             val isZipXlsx = rawBytes.size >= 4 &&
                 rawBytes[0] == 0x50.toByte() &&
                 rawBytes[1] == 0x4B.toByte()
@@ -62,7 +72,7 @@ object RecurringBillImporter {
             }
 
             if (parsed.isEmpty()) {
-                error("No valid recurring expenses found. Expected columns like: Title, Budget Amount, Weekly/Monthly, Due Day, Category.")
+                error("No valid recurring expenses found in file. Expected columns: Title, Budget Amount, Frequency (Daily/Weekly/Monthly), Due Day, Category.")
             }
             parsed
         }
@@ -88,7 +98,7 @@ object RecurringBillImporter {
         ZipInputStream(BufferedInputStream(ByteArrayInputStream(bytes))).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                val name = entry.name.lowercase(Locale.US)
+                val name = entry.name.trimStart('/').lowercase(Locale.US)
                 when {
                     name == "xl/sharedstrings.xml" -> sharedStringsXml = zis.readBytes()
                     name == "xl/worksheets/sheet1.xml" -> firstSheetXml = zis.readBytes()
@@ -158,6 +168,7 @@ object RecurringBillImporter {
         var cellColIndex = -1
         var inValue = false
         var inInlineText = false
+        var inFormula = false
         val cellText = StringBuilder()
 
         var eventType = parser.eventType
@@ -171,24 +182,30 @@ object RecurringBillImporter {
                             val ref = parser.getAttributeValue(null, "r").orEmpty()
                             cellColIndex = columnRefToIndex(ref, currentRow.size)
                             cellText.setLength(0)
+                            inValue = false
+                            inInlineText = false
+                            inFormula = false
                         }
+                        "f" -> inFormula = true
                         "v" -> inValue = true
                         "t" -> inInlineText = true
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (inValue || inInlineText) {
+                    if (!inFormula && (inValue || inInlineText)) {
                         cellText.append(parser.text.orEmpty())
                     }
                 }
                 XmlPullParser.END_TAG -> {
                     when (localName(parser.name)) {
+                        "f" -> inFormula = false
                         "v" -> inValue = false
                         "t" -> inInlineText = false
                         "c" -> {
                             val raw = cellText.toString().trim()
                             val resolved = when (cellType) {
                                 "s" -> raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) }.orEmpty()
+                                "b" -> if (raw == "1") "TRUE" else "FALSE"
                                 else -> raw
                             }
                             if (cellColIndex >= 0) {
@@ -232,19 +249,33 @@ object RecurringBillImporter {
     private fun convertTableRowsToBills(table: List<List<String>>): List<ParsedRecurringBillRow> {
         if (table.isEmpty()) return emptyList()
 
-        // Detect optional header row mapping
-        val firstRow = table.first()
+        // Scan up to the first 6 rows to locate the real multi-column header row
+        // (so banner/title rows like "ContraPay — Recurring Expenses Import Template" in Row 1 are skipped cleanly).
         var titleCol = 0
         var amountCol = 1
         var freqCol = 2
         var dueCol = 3
         var catCol = 4
         var upiCol = 5
-        var startIndex = 0
+        var headerIndex = -1
 
-        if (isHeaderRow(firstRow)) {
-            startIndex = 1
-            val lower = firstRow.map { it.lowercase(Locale.US).trim() }
+        val scanLimit = minOf(table.size, 6)
+        for (idx in 0 until scanLimit) {
+            val row = table[idx]
+            val nonBlankCount = row.count { it.isNotBlank() }
+            if (nonBlankCount >= 2 && isHeaderRow(row)) {
+                headerIndex = idx
+                break
+            }
+        }
+        // Fallback: if no multi-column header found, check if row 0 is a single-row header
+        if (headerIndex < 0 && isHeaderRow(table.first()) && table.first().count { it.isNotBlank() } >= 2) {
+            headerIndex = 0
+        }
+
+        val startIndex = if (headerIndex >= 0) {
+            val headerRow = table[headerIndex]
+            val lower = headerRow.map { it.lowercase(Locale.US).trim() }
             titleCol = lower.indexOfFirst {
                 it.contains("title") || it.contains("bill") || it.contains("name") || it.contains("expense") || it.contains("item") || it.contains("particular")
             }.takeIf { it >= 0 } ?: 0
@@ -263,16 +294,21 @@ object RecurringBillImporter {
             upiCol = lower.indexOfFirst {
                 it.contains("upi") || it.contains("vpa") || it.contains("payee")
             }
+            headerIndex + 1
+        } else {
+            0
         }
 
         val results = mutableListOf<ParsedRecurringBillRow>()
         for (i in startIndex until table.size) {
             val cells = table[i].map { it.trim() }
             if (cells.all { it.isBlank() }) continue
+            // Skip repeated header rows or banner rows gracefully
+            if (cells.count { it.isNotBlank() } >= 2 && isHeaderRow(cells)) continue
 
             val parsedRow = parseStructuredRow(
                 cells = cells,
-                hasHeader = startIndex == 1,
+                hasHeader = headerIndex >= 0,
                 titleCol = titleCol,
                 amountCol = amountCol,
                 freqCol = freqCol,
@@ -534,7 +570,17 @@ object RecurringBillImporter {
     }
 
     private fun decodeUtfText(bytes: ByteArray): String {
-        // Handle UTF-8 BOM gracefully
+        if (bytes.size >= 2) {
+            // UTF-16 LE BOM (FF FE)
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            }
+            // UTF-16 BE BOM (FE FF)
+            if (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            }
+        }
+        // UTF-8 BOM (EF BB BF)
         val offset = if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&

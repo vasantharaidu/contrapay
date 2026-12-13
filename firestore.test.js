@@ -803,6 +803,81 @@ test("12. AdminConfig: verified admin email succeeds; non-admin, unverified emai
   );
 });
 
+test("13. Budget & Bill due-date reminders: valid dueDay/reminder settings succeed; invalid bounds fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  const budgetRef = aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("2026-12_EMIS");
+  await assertSucceeds(
+    budgetRef.set({
+      userId: ALICE_UID,
+      category: "EMIS",
+      limitPaise: 1500000,
+      alertThresholdPct: 80,
+      monthKey: "2026-12",
+      budgetPeriod: "MONTHLY",
+      occasionType: "NONE",
+      dueDayOfMonth: 10,
+      reminderEnabled: true,
+      reminderDaysBefore: 3,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    budgetRef.update({
+      dueDayOfMonth: 12,
+      reminderEnabled: true,
+      reminderDaysBefore: 0,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Invalid reminderDaysBefore (> 14) must fail
+  await assertFails(
+    budgetRef.update({
+      reminderDaysBefore: 30,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Invalid dueDayOfMonth (> 31) must fail
+  await assertFails(
+    budgetRef.update({
+      dueDayOfMonth: 35,
+      updatedAt: pastDate(),
+    })
+  );
+
+  const billRef = aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_eb_reminder");
+  await assertSucceeds(
+    billRef.set({
+      userId: ALICE_UID,
+      title: "Electricity EB Bill",
+      category: "UTILITIES",
+      amountPaise: 185000,
+      dueDayOfMonth: 5,
+      walletId: "w_upi",
+      walletName: "UPI Wallet",
+      frequency: "MONTHLY",
+      active: true,
+      reminderEnabled: true,
+      reminderDaysBefore: 2,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    billRef.update({
+      reminderDaysBefore: -1,
+      updatedAt: pastDate(),
+    })
+  );
+});
+
+
 
 
 

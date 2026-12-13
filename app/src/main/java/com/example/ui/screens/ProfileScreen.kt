@@ -47,6 +47,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -481,6 +483,8 @@ private fun EditProfileDialog(
 @Composable
 fun FinancialStatementsSubScreen(
     data: ContraDashboardData,
+    carryForwardEnabled: Boolean = false,
+    onToggleCarryForward: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -496,8 +500,12 @@ fun FinancialStatementsSubScreen(
     }
     var selectedMonth by remember(data.currentMonthKey) { mutableStateOf(data.currentMonthKey) }
 
-    val periodBalances = remember(data, selectedMonth) {
-        StatementExporter.computePeriodBalances(data, selectedMonth)
+    val periodBalances = remember(data, selectedMonth, carryForwardEnabled) {
+        StatementExporter.computePeriodBalances(
+            data = data,
+            monthKey = selectedMonth,
+            carryForwardPreviousClosing = carryForwardEnabled
+        )
     }
     val periodCredits = periodBalances.periodCreditsPaise
     val periodDebits = periodBalances.periodDebitsPaise
@@ -603,6 +611,40 @@ fun FinancialStatementsSubScreen(
                             }
                         }
 
+                        if (selectedMonth != "ALL") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Carry forward prior month closing",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "Prior closing: ${ContraPaiseEngine.formatInr(periodBalances.previousMonthClosingPaise)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = carryForwardEnabled,
+                                        onCheckedChange = onToggleCarryForward,
+                                        modifier = Modifier.testTag("statement_carry_forward_switch")
+                                    )
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -667,7 +709,8 @@ fun FinancialStatementsSubScreen(
                                     context = context,
                                     ownerName = ownerName,
                                     monthKey = selectedMonth,
-                                    data = data
+                                    data = data,
+                                    carryForwardPreviousClosing = carryForwardEnabled
                                 )
                                     .onSuccess { onShowMessage("Exported $it") }
                                     .onFailure { onShowMessage(it.localizedMessage ?: "Excel export failed") }
@@ -692,7 +735,13 @@ fun FinancialStatementsSubScreen(
                 ) {
                     FilledTonalButton(
                         onClick = {
-                            StatementExporter.exportCsvAndShare(context, ownerName, selectedMonth, data)
+                            StatementExporter.exportCsvAndShare(
+                                context = context,
+                                ownerName = ownerName,
+                                monthKey = selectedMonth,
+                                data = data,
+                                carryForwardPreviousClosing = carryForwardEnabled
+                            )
                                 .onSuccess { onShowMessage("Exported $it") }
                                 .onFailure { onShowMessage(it.localizedMessage ?: "CSV export failed") }
                         },
@@ -708,7 +757,13 @@ fun FinancialStatementsSubScreen(
 
                     FilledTonalButton(
                         onClick = {
-                            StatementExporter.exportPdfAndShare(context, ownerName, selectedMonth, data)
+                            StatementExporter.exportPdfAndShare(
+                                context = context,
+                                ownerName = ownerName,
+                                monthKey = selectedMonth,
+                                data = data,
+                                carryForwardPreviousClosing = carryForwardEnabled
+                            )
                                 .onSuccess { onShowMessage("Exported $it") }
                                 .onFailure { onShowMessage(it.localizedMessage ?: "PDF export failed") }
                         },

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Feedback
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -39,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,12 +63,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountWallet
+import com.example.data.BudgetReminderHelper
 import com.example.data.LedgerEntry
+import com.example.data.StatementExporter
 import com.example.data.WalletType
 import com.example.domain.ContraPaiseEngine
 import com.example.domain.WalletBalanceSummary
+import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.LedgerEntryRow
+import com.example.ui.components.SemanticStatusPill
 import com.example.ui.components.localizedContraSettleLabel
 import com.example.ui.components.localizedHeroTitle
 import com.example.ui.components.localizedPayablesLabel
@@ -81,6 +87,8 @@ import com.example.viewmodel.ContraDashboardData
 @Composable
 fun LedgerHomeScreen(
     data: ContraDashboardData,
+    carryForwardEnabled: Boolean = false,
+    onToggleCarryForward: (Boolean) -> Unit = {},
     onRecordEntry: () -> Unit,
     onContraSettle: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -99,6 +107,17 @@ fun LedgerHomeScreen(
     val tokens = LocalContraSurfaceTokens.current
     val layout = config.effectiveLayout
     val displayName = data.profile?.displayName?.ifBlank { "Account Holder" } ?: "Account Holder"
+
+    val monthlySummary = remember(data, carryForwardEnabled) {
+        StatementExporter.computePeriodBalances(
+            data = data,
+            monthKey = data.currentMonthKey,
+            carryForwardPreviousClosing = carryForwardEnabled
+        )
+    }
+    val dueReminders = remember(data.budgets, data.bills, data.currentMonthKey) {
+        BudgetReminderHelper.computeDueReminders(data.budgets, data.bills, data.currentMonthKey)
+    }
 
     var editingWallet by remember { mutableStateOf<AccountWallet?>(null) }
     var showAddWalletDialog by remember { mutableStateOf(false) }
@@ -216,6 +235,191 @@ fun LedgerHomeScreen(
                     onRecordEntry = onRecordEntry,
                     onContraSettle = onContraSettle
                 )
+            }
+        }
+
+        // Due Payment Reminders Strip (only visible when any budgeted item or bill is due soon/overdue)
+        if (dueReminders.isNotEmpty()) {
+            item(key = "home_due_reminders_strip") {
+                val firstDue = dueReminders.first()
+                ContraCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_due_reminders_banner"),
+                    onClick = onOpenBudgets
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (firstDue.isOverdue) tokens.owedContainer else tokens.awaitingContainer
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (firstDue.isOverdue) tokens.owedAccent else tokens.awaitingAccent
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (dueReminders.size == 1) {
+                                    "Reminder: ${firstDue.title}"
+                                } else {
+                                    "${dueReminders.size} Budgeted Payments Due Soon"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${firstDue.scheduleText} • ${ContraPaiseEngine.formatInr(firstDue.amountPaise)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        SemanticStatusPill(
+                            label = if (firstDue.isOverdue) "Overdue" else "Due Soon",
+                            tone = if (firstDue.isOverdue) BadgeTone.OWED else BadgeTone.AWAITING
+                        )
+                    }
+                }
+            }
+        }
+
+        // Monthly Balance & Optional Last Month Closing Balance Carry-Forward Card
+        item(key = "home_monthly_carry_forward_card") {
+            val thisMonthNet = monthlySummary.periodCreditsPaise - monthlySummary.periodDebitsPaise
+            ContraCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_carry_forward_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Month Summary (${data.currentMonthKey})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (carryForwardEnabled) {
+                                    "Includes carried-forward closing balance"
+                                } else {
+                                    "Fresh month view (carry-forward optional)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        SemanticStatusPill(
+                            label = if (carryForwardEnabled) "Carried Forward" else "Fresh Month",
+                            tone = if (carryForwardEnabled) BadgeTone.CONTRA else BadgeTone.NEUTRAL
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "Opening",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = ContraPaiseEngine.formatInr(monthlySummary.openingBalancePaise),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Month Net",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = ContraPaiseEngine.formatInr(thisMonthNet, includeSign = true),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (thisMonthNet >= 0L) tokens.receivableAccent else tokens.owedAccent
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Closing",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = ContraPaiseEngine.formatInr(monthlySummary.closingBalancePaise),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (monthlySummary.closingBalancePaise >= 0L) MaterialTheme.colorScheme.primary else tokens.owedAccent
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Carry forward last month's closing",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Prior closing: ${ContraPaiseEngine.formatInr(monthlySummary.previousMonthClosingPaise)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = carryForwardEnabled,
+                                onCheckedChange = onToggleCarryForward,
+                                modifier = Modifier.testTag("home_carry_forward_switch")
+                            )
+                        }
+                    }
+                }
             }
         }
 

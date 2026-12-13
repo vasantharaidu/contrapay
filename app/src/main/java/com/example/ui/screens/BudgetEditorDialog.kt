@@ -1,31 +1,46 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.BillFrequency
 import com.example.data.BudgetPeriod
+import com.example.data.BudgetReminderHelper
 import com.example.data.LedgerCategory
 import com.example.data.MonthlyBudget
 import com.example.data.OccasionType
@@ -36,6 +51,7 @@ import com.example.domain.ContraPaiseEngine
  *  - Monthly Category Budgets (for any selected YYYY-MM month)
  *  - Weekly Category Budgets (ISO week key)
  *  - Occasion / Event Budgets (Marriage, Trip, Festival, Home Function, Custom)
+ *  - Optional Due Date & Payment Reminder (on or N days before due date)
  */
 @Composable
 fun BudgetEditorDialog(
@@ -54,12 +70,21 @@ fun BudgetEditorDialog(
         period: BudgetPeriod,
         occasionType: OccasionType,
         title: String?,
-        weekKey: String?
+        weekKey: String?,
+        dueDayOfMonth: Int?,
+        reminderEnabled: Boolean,
+        reminderDaysBefore: Int
     ) -> Unit
 ) {
+    val context = LocalContext.current
     val categories = remember { LedgerCategory.entries.filter { it.budgetEligible } }
     val occasionOptions = remember { OccasionType.entries.filter { it != OccasionType.NONE } }
     val currentWeek = remember { BillFrequency.currentWeekKey() }
+    val reminderLeadOptions = remember { listOf(0, 1, 2, 3, 5) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Granted or denied — in-app & calendar reminders remain active either way */ }
 
     val isEditing = existingBudget != null
 
@@ -108,6 +133,15 @@ fun BudgetEditorDialog(
     var threshold by remember(existingBudget?.id) {
         mutableFloatStateOf((existingBudget?.alertThresholdPct ?: 80).toFloat())
     }
+    var reminderEnabled by remember(existingBudget?.id) {
+        mutableStateOf(existingBudget?.reminderEnabled ?: false)
+    }
+    var dueDayInput by remember(existingBudget?.id) {
+        mutableStateOf(existingBudget?.dueDayOfMonth?.toString() ?: "")
+    }
+    var reminderDaysBefore by remember(existingBudget?.id) {
+        mutableIntStateOf((existingBudget?.reminderDaysBefore ?: 2).coerceIn(0, 14))
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -123,7 +157,10 @@ fun BudgetEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (!isEditing) {
                     Text("Budget Type", style = MaterialTheme.typography.labelMedium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -184,7 +221,7 @@ fun BudgetEditorDialog(
                     OutlinedTextField(
                         value = titleInput,
                         onValueChange = { titleInput = it },
-                        label = { Text("Occasion Name (e.g. Sister's Marriage, Ooty Trip, Diwali)") },
+                        label = { Text("Occasion Name (e.g. Sister's Marriage, Ooty Trip)") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -234,6 +271,81 @@ fun BudgetEditorDialog(
                     onValueChange = { threshold = it },
                     valueRange = 50f..95f
                 )
+
+                // Due-Date Payment Reminder Section
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Payment Due Reminder",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    text = "Alert on or before due date",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = reminderEnabled,
+                                onCheckedChange = { enabled ->
+                                    reminderEnabled = enabled
+                                    if (enabled && dueDayInput.isBlank()) {
+                                        dueDayInput = "5"
+                                    }
+                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !BudgetReminderHelper.hasNotificationPermission(context)
+                                    ) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                modifier = Modifier.testTag("budget_reminder_switch")
+                            )
+                        }
+
+                        if (reminderEnabled) {
+                            OutlinedTextField(
+                                value = dueDayInput,
+                                onValueChange = { dueDayInput = it.filter(Char::isDigit).take(2) },
+                                label = { Text("Due Day of Month (1–31)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("budget_due_day_input")
+                            )
+                            Text(
+                                text = "Remind me:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(reminderLeadOptions) { days ->
+                                    val label = if (days == 0) "On due day" else "${days}d before"
+                                    FilterChip(
+                                        selected = reminderDaysBefore == days,
+                                        onClick = { reminderDaysBefore = days },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("budget_remind_days_$days")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (error != null) {
                     Text(
                         text = error!!,
@@ -247,9 +359,12 @@ fun BudgetEditorDialog(
             Button(
                 onClick = {
                     val paise = ContraPaiseEngine.parseInrToPaise(limitInput)
+                    val parsedDueDay = dueDayInput.toIntOrNull()
                     when {
                         paise == null || paise <= 0L -> error = "Enter a valid positive INR limit"
                         period == BudgetPeriod.OCCASION && titleInput.isBlank() -> error = "Enter an occasion name"
+                        reminderEnabled && (parsedDueDay == null || parsedDueDay !in 1..31) ->
+                            error = "Enter a valid due day between 1 and 31"
                         else -> onSave(
                             existingBudget?.id,
                             if (period == BudgetPeriod.OCCASION) LedgerCategory.OTHER else selectedCategory,
@@ -259,7 +374,10 @@ fun BudgetEditorDialog(
                             period,
                             if (period == BudgetPeriod.OCCASION) occasionType else OccasionType.NONE,
                             if (period == BudgetPeriod.OCCASION) titleInput.trim() else existingBudget?.title,
-                            if (period == BudgetPeriod.WEEKLY) (existingBudget?.weekKey ?: currentWeek) else null
+                            if (period == BudgetPeriod.WEEKLY) (existingBudget?.weekKey ?: currentWeek) else null,
+                            if (reminderEnabled) parsedDueDay else parsedDueDay?.takeIf { it in 1..31 },
+                            reminderEnabled,
+                            reminderDaysBefore
                         )
                     }
                 },

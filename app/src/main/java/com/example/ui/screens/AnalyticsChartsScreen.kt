@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
@@ -132,7 +133,7 @@ fun AnalyticsChartsScreen(
     BackHandler(onBack = onBack)
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Trend", "Categories & Online", "By Person")
+    val tabTitles = listOf("Trend", "Compare", "Items", "Person")
 
     val selfDisplayName = remember(data.profile) {
         data.profile?.displayName?.trim()?.substringBefore(" ")?.takeIf { it.isNotEmpty() } ?: "Self"
@@ -143,7 +144,7 @@ fun AnalyticsChartsScreen(
         containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
-                title = { Text("Charts & Spending Insights") },
+                title = { Text("Charts & Comparisons") },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -174,7 +175,8 @@ fun AnalyticsChartsScreen(
                             Icon(
                                 imageVector = when (index) {
                                     0 -> Icons.Default.BarChart
-                                    1 -> Icons.Default.PieChart
+                                    1 -> Icons.Default.CompareArrows
+                                    2 -> Icons.Default.PieChart
                                     else -> Icons.Default.Group
                                 },
                                 contentDescription = null,
@@ -188,7 +190,8 @@ fun AnalyticsChartsScreen(
 
             when (selectedTab) {
                 0 -> SpendingTrendTab(entries = data.entries)
-                1 -> CategoriesAndOnlineTab(
+                1 -> PeriodComparisonTab(entries = data.entries)
+                2 -> CategoriesAndOnlineTab(
                     entries = data.entries,
                     currentMonthKey = data.currentMonthKey
                 )
@@ -650,23 +653,49 @@ private fun CategoriesAndOnlineTab(
             .sortedByDescending { it.entryDateMillis }
     }
 
+    var showSmartItemsView by remember { mutableStateOf(true) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "cat_window_chips") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CategoryWindow.entries) { opt ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(CategoryWindow.entries) { opt ->
+                        FilterChip(
+                            selected = window == opt,
+                            onClick = { window = opt },
+                            label = { Text(opt.label) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = window == opt,
-                        onClick = { window = opt },
-                        label = { Text(opt.label) }
+                        selected = showSmartItemsView,
+                        onClick = { showSmartItemsView = true },
+                        label = { Text("Smart Grouped Items") },
+                        modifier = Modifier.testTag("items_view_smart_grouped")
+                    )
+                    FilterChip(
+                        selected = !showSmartItemsView,
+                        onClick = { showSmartItemsView = false },
+                        label = { Text("Categories & Online") },
+                        modifier = Modifier.testTag("items_view_categories")
                     )
                 }
             }
         }
 
+        if (showSmartItemsView) {
+            item(key = "smart_grouped_items_section") {
+                GroupedExpenseItemsList(
+                    filteredDebits = filteredDebits,
+                    windowLabel = window.label
+                )
+            }
+        } else {
         item(key = "donut_card") {
             ContraCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -824,6 +853,7 @@ private fun CategoriesAndOnlineTab(
                     }
                 }
             }
+        }
         }
     }
 }

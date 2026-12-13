@@ -55,6 +55,7 @@ import com.example.domain.ContraPaiseEngine
 import com.example.domain.ParsedRecurringBillRow
 import com.example.domain.RecurringBillImporter
 import com.example.ui.theme.LocalContraSurfaceTokens
+import kotlinx.coroutines.launch
 
 /**
  * Dialog shown when tapping "Mark Paid" on a recurring bill so the user can enter the
@@ -332,11 +333,13 @@ fun ImportRecurringBillsDialog(
 ) {
     val context = LocalContext.current
     val tokens = LocalContraSurfaceTokens.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var mode by remember { mutableIntStateOf(0) } // 0 = File (.xlsx/.csv/.txt), 1 = Notepad Paste
     var notepadText by remember { mutableStateOf("") }
     var selectedWallet by remember { mutableStateOf(wallets.first()) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var isLoadingFile by remember { mutableStateOf(false) }
 
     val existingByKey = remember(existingBills) {
         existingBills.associateBy { normBillKey(it.title, it.frequencyEnum) }
@@ -377,18 +380,55 @@ fun ImportRecurringBillsDialog(
             selectedFlags.add(match != ImportMatchStatus.DUPLICATE_SAME)
         }
         errorText = null
-        statusText = "$sourceLabel: $newCnt new, $updCnt updates, $dupCnt exact duplicates auto-skipped"
+        statusText = "$sourceLabel: ${rows.size} row(s) found • $newCnt new, $updCnt updates, $dupCnt duplicates skipped"
     }
 
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        RecurringBillImporter.parseFromUri(context, uri)
-            .onSuccess { rows -> loadParsedRows(rows, "File loaded") }
-            .onFailure { err ->
-                errorText = err.localizedMessage ?: "Could not parse selected file"
+        isLoadingFile = true
+        errorText = null
+        statusText = "Reading selected file..."
+        scope.launch {
+            val fileName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull() ?: "File"
             }
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                RecurringBillImporter.parseFromUri(context, uri)
+            }
+            isLoadingFile = false
+            result
+                .onSuccess { rows -> loadParsedRows(rows, "Loaded $fileName") }
+                .onFailure { err ->
+                    statusText = null
+                    errorText = err.localizedMessage ?: "Could not parse $fileName"
+                }
+        }
+    }
+
+    val saveTemplateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.data.StatementExporter.writeRecurringTemplateToUri(context, uri)
+            }
+            result
+                .onSuccess {
+                    errorText = null
+                    statusText = "Template saved! Edit in Excel/Sheets, then tap Choose File to upload."
+                    onShowMessage("Excel template saved to device")
+                }
+                .onFailure { err ->
+                    errorText = err.localizedMessage ?: "Could not save Excel template"
+                }
+        }
     }
 
     AlertDialog(
@@ -419,7 +459,7 @@ fun ImportRecurringBillsDialog(
 
                 if (mode == 0) {
                     Text(
-                        text = "Pick an Excel (.xlsx), CSV, or Notepad (.txt) file. Reloading identical items automatically skips duplicates; changed amounts update in-place.",
+                        text = "Choose any Excel (.xlsx), CSV (.csv), or Notepad (.txt) file from Downloads or Drive. You can also save the starter Excel template directly to your device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -429,32 +469,57 @@ fun ImportRecurringBillsDialog(
                     ) {
                         Button(
                             onClick = {
-                                openDocLauncher.launch(
-                                    arrayOf(
-                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        "text/csv",
-                                        "text/comma-separated-values",
-                                        "text/plain",
-                                        "application/octet-stream"
-                                    )
-                                )
+                                // Use */* so Android Files/Downloads/Drive never greys out .xlsx, .csv, or .txt files
+                                openDocLauncher.launch(arrayOf("*/*"))
                             },
+                            enabled = !isLoadingFile,
                             modifier = Modifier.weight(1f).testTag("pick_recurring_file_button")
                         ) {
                             Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Choose File")
+                            Text(if (isLoadingFile) "Loading..." else "Choose File")
                         }
                         OutlinedButton(
                             onClick = {
-                                onDownloadExcelTemplate()
-                                onShowMessage("Sample Excel template ready to share or save")
+                                try {
+                                    saveTemplateLauncher.launch("ContraPay_Recurring_Import_Template.xlsx")
+                                } catch (_: Exception) {
+                                    onDownloadExcelTemplate()
+                                    onShowMessage("Sample Excel template ready to share or save")
+                                }
                             },
+                            enabled = !isLoadingFile,
                             modifier = Modifier.testTag("download_recurring_template_button")
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Template")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val rows = RecurringBillImporter.parsePlainTextOrCsv(
+                                    RecurringBillImporter.sampleNotepadTemplate()
+                                )
+                                loadParsedRows(rows, "Starter template loaded")
+                            },
+                            modifier = Modifier.testTag("load_builtin_template_preview_button")
+                        ) {
+                            Text("Load Starter List")
+                        }
+                        TextButton(
+                            onClick = {
+                                onDownloadExcelTemplate()
+                                onShowMessage("Sample Excel template ready to share")
+                            },
+                            modifier = Modifier.testTag("share_recurring_template_button")
+                        ) {
+                            Text("Share .xlsx")
                         }
                     }
                 } else {
@@ -497,6 +562,10 @@ fun ImportRecurringBillsDialog(
                             Text("Sample")
                         }
                     }
+                }
+
+                if (isLoadingFile) {
+                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
                 if (wallets.isNotEmpty()) {

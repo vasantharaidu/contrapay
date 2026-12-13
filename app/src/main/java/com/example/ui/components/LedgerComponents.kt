@@ -81,7 +81,7 @@ fun walletIcon(type: WalletType): ImageVector = when (type) {
     WalletType.CREDIT_CARD -> Icons.Default.CreditCard
 }
 
-private val shortDateFormat = SimpleDateFormat("dd MMM", Locale("en", "IN"))
+private val shortDateFormat = SimpleDateFormat("dd MMM, hh:mm a", Locale("en", "IN"))
 
 fun formatShortDate(millis: Long): String = shortDateFormat.format(Date(millis))
 
@@ -347,8 +347,12 @@ fun LedgerEntryRow(
 
     val contactPart = entry.contactName?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
     val spentByPart = entry.spentByName?.takeIf { it.isNotBlank() }?.let { "By $it • " } ?: ""
+    val itemGroupPart = if (type == EntryType.DEBIT_SELAVU) {
+        val grouped = com.example.domain.ExpenseItemNormalizer.normalizeItemName(entry.title, entry.categoryEnum)
+        if (!grouped.equals(entry.title.trim(), ignoreCase = true)) "$grouped • " else ""
+    } else ""
     val billPart = if (!entry.receiptPath.isNullOrBlank()) " • Bill Attached" else ""
-    val subtitle = "$spentByPart$contactPart${entry.walletName} • ${formatShortDate(entry.entryDateMillis)}$billPart"
+    val subtitle = "$itemGroupPart$spentByPart$contactPart${entry.walletName} • ${formatShortDate(entry.entryDateMillis)}$billPart"
 
     UnifiedLedgerRow(
         icon = categoryIcon(entry.categoryEnum),

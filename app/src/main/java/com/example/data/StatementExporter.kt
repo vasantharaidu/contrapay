@@ -37,6 +37,8 @@ data class PeriodBalanceSummary(
     val periodCreditsPaise: Long,
     val periodDebitsPaise: Long,
     val closingBalancePaise: Long,
+    val previousMonthClosingPaise: Long,
+    val carryForwardApplied: Boolean,
     val rows: List<StatementLedgerRow>,
     val walletBalances: List<WalletPeriodBalance>
 )
@@ -51,11 +53,13 @@ object StatementExporter {
     /**
      * Single source of truth for period Opening Balance, chronological Running Balance,
      * and Closing Balance across PDF, Excel (.xlsx), CSV, and UI Preview.
+     * Supports optional carry-forward of prior month's closing balance per user preference.
      * All calculations stay in exact Long paise.
      */
     fun computePeriodBalances(
         data: ContraDashboardData,
-        monthKey: String
+        monthKey: String,
+        carryForwardPreviousClosing: Boolean = true
     ): PeriodBalanceSummary {
         val isAllTime = monthKey == "ALL"
         val periodLabel = if (isAllTime) "All Time" else monthKey
@@ -84,7 +88,9 @@ object StatementExporter {
             .filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
             .sumOf { it.amountPaise }
 
-        val openingBalancePaise = baseOpeningPaise + priorCredits - priorDebits
+        val previousClosingPaise = baseOpeningPaise + priorCredits - priorDebits
+        val applyCarryForward = isAllTime || carryForwardPreviousClosing
+        val openingBalancePaise = if (applyCarryForward) previousClosingPaise else 0L
 
         var running = openingBalancePaise
         var periodCredits = 0L
@@ -114,7 +120,11 @@ object StatementExporter {
             val wPriorDeb = priorEntries
                 .filter { it.walletId == wId && it.entryTypeEnum == EntryType.DEBIT_SELAVU }
                 .sumOf { it.amountPaise }
-            val wOpening = ws.wallet.openingBalancePaise + wPriorCred - wPriorDeb
+            val wOpening = if (applyCarryForward) {
+                ws.wallet.openingBalancePaise + wPriorCred - wPriorDeb
+            } else {
+                0L
+            }
 
             val wPeriodCred = periodEntries
                 .filter { it.walletId == wId && it.entryTypeEnum == EntryType.CREDIT_VARAVU }
@@ -140,6 +150,8 @@ object StatementExporter {
             periodCreditsPaise = periodCredits,
             periodDebitsPaise = periodDebits,
             closingBalancePaise = closingBalancePaise,
+            previousMonthClosingPaise = previousClosingPaise,
+            carryForwardApplied = applyCarryForward,
             rows = ledgerRows,
             walletBalances = walletBalances
         )
@@ -149,7 +161,8 @@ object StatementExporter {
         context: Context,
         ownerName: String,
         monthKey: String,
-        data: ContraDashboardData
+        data: ContraDashboardData,
+        carryForwardPreviousClosing: Boolean = true
     ): Result<String> {
         return try {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -159,12 +172,23 @@ object StatementExporter {
                 outFile = file,
                 ownerName = ownerName,
                 monthKey = monthKey,
-                data = data
+                data = data,
+                carryForwardPreviousClosing = carryForwardPreviousClosing
             )
             shareFile(context, file, XLSX_MIME, "ContraPay Monthly Excel Report ($monthKey)")
             Result.success(file.name)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    fun writeRecurringTemplateToUri(context: Context, uri: android.net.Uri): Result<Unit> {
+        return runCatching {
+            val out = context.contentResolver.openOutputStream(uri)
+                ?: error("Could not open selected destination to save Excel template")
+            out.use { stream ->
+                ExcelWorkbookExporter.writeRecurringImportTemplateToStream(stream)
+            }
         }
     }
 
@@ -184,10 +208,11 @@ object StatementExporter {
         context: Context,
         ownerName: String,
         monthKey: String,
-        data: ContraDashboardData
+        data: ContraDashboardData,
+        carryForwardPreviousClosing: Boolean = true
     ): Result<String> {
         return try {
-            val summary = computePeriodBalances(data, monthKey)
+            val summary = computePeriodBalances(data, monthKey, carryForwardPreviousClosing)
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val safePeriod = monthKey.replace(Regex("[^A-Za-z0-9_-]"), "_")
             val file = File(exportDir, "ContraPay_Statement_${safePeriod}_${fileStampFormatter.format(Date())}.csv")
@@ -270,10 +295,11 @@ object StatementExporter {
         context: Context,
         ownerName: String,
         monthKey: String,
-        data: ContraDashboardData
+        data: ContraDashboardData,
+        carryForwardPreviousClosing: Boolean = true
     ): Result<String> {
         return try {
-            val summary = computePeriodBalances(data, monthKey)
+            val summary = computePeriodBalances(data, monthKey, carryForwardPreviousClosing)
             val netPosition = data.netPosition
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val safePeriod = monthKey.replace(Regex("[^A-Za-z0-9_-]"), "_")

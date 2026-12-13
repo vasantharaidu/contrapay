@@ -72,6 +72,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AppUpdateManager
+import com.example.data.BudgetReminderHelper
+import com.example.data.CarryForwardPreferences
+import com.example.data.CarryForwardPreferencesStore
 import com.example.data.ContraContact
 import com.example.data.ContraPayRepository
 import com.example.data.LedgerEntry
@@ -373,9 +376,33 @@ private fun AuthenticatedContraPayShell(
     // App Update checker (Auto-check on launch + Manual check + Version History)
     val updateStore = remember(context) { UpdatePreferencesStore(context.applicationContext) }
     val updatePrefs by updateStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = UpdatePreferences())
+    val carryForwardStore = remember(context) { CarryForwardPreferencesStore(context.applicationContext) }
+    val carryForwardPrefs by carryForwardStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = CarryForwardPreferences())
     var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     var showAutoUpdateDialog by remember { mutableStateOf(false) }
     var hasAutoCheckedOnLaunch by remember { mutableStateOf(false) }
+    var hasNotifiedRemindersThisSession by remember { mutableStateOf(false) }
+
+    val toggleCarryForward: (Boolean) -> Unit = { enabled ->
+        scope.launch {
+            carryForwardStore.setCarryForwardEnabled(enabled)
+            viewModel.showMessage(
+                if (enabled) "Last month's closing balance carried forward" else "Carry-forward turned off (fresh month balance)"
+            )
+        }
+    }
+
+    // Quietly post a local summary notification once per session if any budgeted item or bill is due soon
+    LaunchedEffect(dashboardUiState) {
+        val loaded = (dashboardUiState as? UiState.Success)?.data
+        if (loaded != null && !hasNotifiedRemindersThisSession) {
+            val due = BudgetReminderHelper.computeDueReminders(loaded.budgets, loaded.bills, loaded.currentMonthKey)
+            if (due.isNotEmpty() && BudgetReminderHelper.hasNotificationPermission(context)) {
+                BudgetReminderHelper.postSummaryNotificationIfDue(context, due)
+            }
+            hasNotifiedRemindersThisSession = true
+        }
+    }
 
     val triggerUpdateCheck: (Boolean) -> Unit = { isAutoLaunch ->
         scope.launch {
@@ -457,6 +484,8 @@ private fun AuthenticatedContraPayShell(
                     if (data != null) {
                         FinancialStatementsSubScreen(
                             data = data,
+                            carryForwardEnabled = carryForwardPrefs.carryForwardEnabled,
+                            onToggleCarryForward = toggleCarryForward,
                             onBack = { activeSubScreen = ProfileSubScreen.NONE },
                             onShowMessage = { viewModel.showMessage(it) }
                         )
@@ -679,6 +708,8 @@ private fun AuthenticatedContraPayShell(
                             when (selectedTab) {
                                 0 -> LedgerHomeScreen(
                                     data = data,
+                                    carryForwardEnabled = carryForwardPrefs.carryForwardEnabled,
+                                    onToggleCarryForward = toggleCarryForward,
                                     onRecordEntry = { openNewEntry(null) },
                                     onContraSettle = { selectedTab = 1 },
                                     onOpenProfile = { selectedTab = 3 },
@@ -727,8 +758,21 @@ private fun AuthenticatedContraPayShell(
                                 )
                                 2 -> BillsBudgetsScreen(
                                     data = data,
-                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey ->
-                                        viewModel.upsertBudget(id, cat, limit, threshold, mKey, period, occ, title, wKey)
+                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays ->
+                                        viewModel.upsertBudget(
+                                            budgetId = id,
+                                            category = cat,
+                                            limitPaise = limit,
+                                            alertThresholdPct = threshold,
+                                            monthKey = mKey,
+                                            budgetPeriod = period,
+                                            occasionType = occ,
+                                            title = title,
+                                            weekKey = wKey,
+                                            dueDayOfMonth = dueDay,
+                                            reminderEnabled = remEnabled,
+                                            reminderDaysBefore = remDays
+                                        )
                                     },
                                     onCopyMonthlyBudgets = { src, dst ->
                                         viewModel.copyMonthlyBudgets(src, dst)
@@ -741,8 +785,20 @@ private fun AuthenticatedContraPayShell(
                                         showNewEntrySheet = true
                                     },
                                     onDeleteBudget = { viewModel.deleteBudget(it) },
-                                    onSaveBill = { id, title, cat, amt, day, wallet, upi, freq, active ->
-                                        viewModel.upsertBill(id, title, cat, amt, day, wallet, upi, freq, active)
+                                    onSaveBill = { id, title, cat, amt, day, wallet, upi, freq, active, remEnabled, remDays ->
+                                        viewModel.upsertBill(
+                                            billId = id,
+                                            title = title,
+                                            category = cat,
+                                            amountPaise = amt,
+                                            dueDayOfMonth = day,
+                                            wallet = wallet,
+                                            payeeUpiId = upi,
+                                            frequency = freq,
+                                            active = active,
+                                            reminderEnabled = remEnabled,
+                                            reminderDaysBefore = remDays
+                                        )
                                     },
                                     onMarkBillPaid = { bill, actualPaise ->
                                         viewModel.markBillPaid(bill, actualPaise)

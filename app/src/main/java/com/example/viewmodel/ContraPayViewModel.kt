@@ -546,7 +546,10 @@ class ContraPayViewModel(
         budgetPeriod: BudgetPeriod = BudgetPeriod.MONTHLY,
         occasionType: OccasionType = OccasionType.NONE,
         title: String? = null,
-        weekKey: String? = null
+        weekKey: String? = null,
+        dueDayOfMonth: Int? = null,
+        reminderEnabled: Boolean = false,
+        reminderDaysBefore: Int = 2
     ) {
         viewModelScope.launch {
             repository.upsertBudget(
@@ -559,11 +562,15 @@ class ContraPayViewModel(
                 budgetPeriod = budgetPeriod,
                 occasionType = occasionType,
                 title = title,
-                weekKey = weekKey
+                weekKey = weekKey,
+                dueDayOfMonth = dueDayOfMonth,
+                reminderEnabled = reminderEnabled,
+                reminderDaysBefore = reminderDaysBefore
             )
                 .onSuccess {
                     val label = title?.takeIf { it.isNotBlank() } ?: category.displayName
-                    _toastMessage.value = "${budgetPeriod.displayName} budget saved for $label"
+                    val remSuffix = if (reminderEnabled && dueDayOfMonth != null) " • Reminder Day $dueDayOfMonth" else ""
+                    _toastMessage.value = "${budgetPeriod.displayName} budget saved for $label$remSuffix"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save budget" }
         }
@@ -600,7 +607,9 @@ class ContraPayViewModel(
         wallet: AccountWallet,
         payeeUpiId: String?,
         frequency: BillFrequency,
-        active: Boolean
+        active: Boolean,
+        reminderEnabled: Boolean = false,
+        reminderDaysBefore: Int = 2
     ) {
         viewModelScope.launch {
             repository.upsertBill(
@@ -614,9 +623,14 @@ class ContraPayViewModel(
                 walletName = wallet.name,
                 payeeUpiId = payeeUpiId,
                 frequency = frequency,
-                active = active
+                active = active,
+                reminderEnabled = reminderEnabled,
+                reminderDaysBefore = reminderDaysBefore
             )
-                .onSuccess { _toastMessage.value = "Recurring bill saved" }
+                .onSuccess {
+                    val remSuffix = if (reminderEnabled) " • Reminder active" else ""
+                    _toastMessage.value = "Recurring bill saved$remSuffix"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save bill" }
         }
     }

@@ -672,13 +672,19 @@ class ContraPayRepository(
         budgetPeriod: BudgetPeriod = BudgetPeriod.MONTHLY,
         occasionType: OccasionType = OccasionType.NONE,
         title: String? = null,
-        weekKey: String? = null
+        weekKey: String? = null,
+        dueDayOfMonth: Int? = null,
+        reminderEnabled: Boolean = false,
+        reminderDaysBefore: Int = 2
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/budgets") {
         val uid = requireUserId(userId)
         require(limitPaise > 0L && limitPaise <= 100_000_000_000L) { "Budget limit must be > ₹0.00" }
         val safeCategory = if (category.budgetEligible) category else LedgerCategory.OTHER
         val safePct = alertThresholdPct.coerceIn(50, 100)
         val safeTitle = title?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+        val safeDueDay = dueDayOfMonth?.coerceIn(1, 31)
+        val safeReminderEnabled = reminderEnabled && safeDueDay != null
+        val safeReminderDays = reminderDaysBefore.coerceIn(0, 14)
         val safeWeekKey = if (budgetPeriod == BudgetPeriod.WEEKLY) {
             (weekKey?.trim()?.take(10)?.takeIf { it.isNotEmpty() } ?: BillFrequency.currentWeekKey())
         } else {
@@ -718,6 +724,9 @@ class ContraPayRepository(
                     "budgetPeriod" to budgetPeriod.name,
                     "occasionType" to safeOccasion.name,
                     "weekKey" to safeWeekKey,
+                    "dueDayOfMonth" to safeDueDay,
+                    "reminderEnabled" to safeReminderEnabled,
+                    "reminderDaysBefore" to safeReminderDays,
                     "updatedAt" to serverTimestampValue()
                 )
             ).await()
@@ -733,6 +742,9 @@ class ContraPayRepository(
                     "budgetPeriod" to budgetPeriod.name,
                     "occasionType" to safeOccasion.name,
                     "weekKey" to safeWeekKey,
+                    "dueDayOfMonth" to safeDueDay,
+                    "reminderEnabled" to safeReminderEnabled,
+                    "reminderDaysBefore" to safeReminderDays,
                     "createdAt" to serverTimestampValue(),
                     "updatedAt" to serverTimestampValue()
                 ).toFirestorePayload()
@@ -778,6 +790,9 @@ class ContraPayRepository(
                         "title" to b.title?.take(80),
                         "budgetPeriod" to BudgetPeriod.MONTHLY.name,
                         "occasionType" to OccasionType.NONE.name,
+                        "dueDayOfMonth" to b.dueDayOfMonth?.coerceIn(1, 31),
+                        "reminderEnabled" to b.reminderEnabled,
+                        "reminderDaysBefore" to b.reminderDaysBefore.coerceIn(0, 14),
                         "createdAt" to serverTimestampValue(),
                         "updatedAt" to serverTimestampValue()
                     ).toFirestorePayload()
@@ -810,7 +825,9 @@ class ContraPayRepository(
         walletName: String,
         payeeUpiId: String?,
         frequency: BillFrequency,
-        active: Boolean
+        active: Boolean,
+        reminderEnabled: Boolean = false,
+        reminderDaysBefore: Int = 2
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/bills") {
         val uid = requireUserId(userId)
         val safeTitle = title.trim().take(80)
@@ -818,6 +835,7 @@ class ContraPayRepository(
         require(amountPaise > 0L && amountPaise <= 100_000_000_000L) { "Bill amount must be > ₹0.00" }
         val safeDay = dueDayOfMonth.coerceIn(1, 31)
         val safeUpi = payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+        val safeReminderDays = reminderDaysBefore.coerceIn(0, 14)
 
         val col = userDoc(uid).collection("bills")
         if (billId.isNullOrBlank()) {
@@ -834,6 +852,8 @@ class ContraPayRepository(
                     "payeeUpiId" to safeUpi,
                     "frequency" to frequency.name,
                     "active" to active,
+                    "reminderEnabled" to reminderEnabled,
+                    "reminderDaysBefore" to safeReminderDays,
                     "createdAt" to serverTimestampValue(),
                     "updatedAt" to serverTimestampValue()
                 ).toFirestorePayload()
@@ -850,6 +870,8 @@ class ContraPayRepository(
                     "payeeUpiId" to safeUpi,
                     "frequency" to frequency.name,
                     "active" to active,
+                    "reminderEnabled" to reminderEnabled,
+                    "reminderDaysBefore" to safeReminderDays,
                     "updatedAt" to serverTimestampValue()
                 )
             ).await()

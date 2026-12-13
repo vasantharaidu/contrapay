@@ -29,16 +29,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -51,9 +57,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,10 +92,16 @@ import com.example.data.MonthlyBudget
 import com.example.data.ReceiptAttachmentStore
 import com.example.data.SettlementStatus
 import com.example.domain.ContraPaiseEngine
+import com.example.domain.ExpenseItemNormalizer
 import com.example.domain.ScannedExpenseDraft
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.ui.theme.LocalContraThemeConfig
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,9 +204,19 @@ fun NewEntrySheet(
     var note by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(existingEntry?.note ?: prefilledDraft?.note ?: "")
     }
+    var entryDateMillis by remember(existingEntry?.id, prefilledDraft) {
+        mutableLongStateOf(existingEntry?.entryDateMillis ?: System.currentTimeMillis())
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    val dateDisplayFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale("en", "IN")) }
+    val timeDisplayFmt = remember { SimpleDateFormat("hh:mm a", Locale("en", "IN")) }
     val parsedPaise = ContraPaiseEngine.parseInrToPaise(amountText)
+    val autoGroupedItem = remember(title, category) {
+        if (title.isBlank()) null else ExpenseItemNormalizer.normalizeItemName(title, category)
+    }
 
     // Quick person chips for per-person budget spending tracking
     val personPresets = remember(defaultSelfName, contacts) {
@@ -393,12 +419,108 @@ fun NewEntrySheet(
                 onValueChange = { title = it },
                 enabled = !isLockedSettled,
                 label = { Text("Title / Description") },
-                placeholder = { Text("e.g. Amazon Order, Monthly Groceries, Split Dinner") },
+                placeholder = { Text("e.g. Chicken 1 kg, Veg, Amazon Order, Split Dinner") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("entry_title_input")
             )
+
+            if (autoGroupedItem != null && entryType == EntryType.DEBIT_SELAVU) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Label,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Auto-grouped item category: $autoGroupedItem",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Editable Date & Time Selector
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Date & Time",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!isLockedSettled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(
+                                onClick = { entryDateMillis = System.currentTimeMillis() },
+                                modifier = Modifier.testTag("entry_date_now_chip")
+                            ) {
+                                Text("Now", style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = {
+                                    val cal = Calendar.getInstance().apply {
+                                        timeInMillis = System.currentTimeMillis()
+                                        add(Calendar.DAY_OF_YEAR, -1)
+                                    }
+                                    entryDateMillis = cal.timeInMillis
+                                },
+                                modifier = Modifier.testTag("entry_date_yesterday_chip")
+                            ) {
+                                Text("Yesterday", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { if (!isLockedSettled) showDatePicker = true },
+                        enabled = !isLockedSettled,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .height(48.dp)
+                            .testTag("entry_pick_date_button")
+                    ) {
+                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = dateDisplayFmt.format(Date(entryDateMillis)),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { if (!isLockedSettled) showTimePicker = true },
+                        enabled = !isLockedSettled,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("entry_pick_time_button")
+                    ) {
+                        Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = timeDisplayFmt.format(Date(entryDateMillis)),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
 
             // Categories (now includes Online Purchase)
             Text("Category", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -722,7 +844,7 @@ fun NewEntrySheet(
                                         if (selectedContact != null) contraDirection else ContraDirection.NONE,
                                         status,
                                         note.trim().takeIf { it.isNotEmpty() },
-                                        existingEntry?.entryDateMillis ?: System.currentTimeMillis(),
+                                        entryDateMillis,
                                         if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.id else null,
                                         if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null,
                                         if (entryType == EntryType.DEBIT_SELAVU) spentByName.trim().takeIf { it.isNotEmpty() } else null,
@@ -743,6 +865,98 @@ fun NewEntrySheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showDatePicker) {
+        val localCal = remember(entryDateMillis) {
+            Calendar.getInstance().apply { timeInMillis = entryDateMillis }
+        }
+        val initialUtcMillis = remember(entryDateMillis) {
+            Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(
+                    localCal.get(Calendar.YEAR),
+                    localCal.get(Calendar.MONTH),
+                    localCal.get(Calendar.DAY_OF_MONTH)
+                )
+            }.timeInMillis
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val selectedUtc = datePickerState.selectedDateMillis
+                        if (selectedUtc != null) {
+                            val utcPicked = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                timeInMillis = selectedUtc
+                            }
+                            val merged = Calendar.getInstance().apply {
+                                timeInMillis = entryDateMillis
+                                set(Calendar.YEAR, utcPicked.get(Calendar.YEAR))
+                                set(Calendar.MONTH, utcPicked.get(Calendar.MONTH))
+                                set(Calendar.DAY_OF_MONTH, utcPicked.get(Calendar.DAY_OF_MONTH))
+                            }
+                            entryDateMillis = merged.timeInMillis
+                        }
+                        showDatePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_entry_date_button")
+                ) {
+                    Text("Set Date")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showTimePicker) {
+        val localCal = remember(entryDateMillis) {
+            Calendar.getInstance().apply { timeInMillis = entryDateMillis }
+        }
+        val timePickerState = rememberTimePickerState(
+            initialHour = localCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = localCal.get(Calendar.MINUTE),
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("Select Time") },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = timePickerState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val merged = Calendar.getInstance().apply {
+                            timeInMillis = entryDateMillis
+                            set(Calendar.HOUR_OF_DAY, timePickerState.hour)
+                            set(Calendar.MINUTE, timePickerState.minute)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        entryDateMillis = merged.timeInMillis
+                        showTimePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_entry_time_button")
+                ) {
+                    Text("Set Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showFullReceiptDialog && receiptPath != null) {

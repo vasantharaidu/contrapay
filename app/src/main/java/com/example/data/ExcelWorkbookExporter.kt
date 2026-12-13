@@ -68,11 +68,12 @@ object ExcelWorkbookExporter {
         outFile: File,
         ownerName: String,
         monthKey: String, // "YYYY-MM" or "ALL"
-        data: ContraDashboardData
+        data: ContraDashboardData,
+        carryForwardPreviousClosing: Boolean = true
     ) {
         val dateFmt = SimpleDateFormat("dd-MMM-yyyy", Locale.US)
         val generatedAt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date())
-        val balanceSummary = StatementExporter.computePeriodBalances(data, monthKey)
+        val balanceSummary = StatementExporter.computePeriodBalances(data, monthKey, carryForwardPreviousClosing)
         val filteredEntries = balanceSummary.rows.map { it.entry }
 
         val periodLabel = if (monthKey == "ALL") "All-Time Complete Ledger" else "Monthly Reconciliation — $monthKey"
@@ -89,6 +90,12 @@ object ExcelWorkbookExporter {
     }
 
     fun writeRecurringImportTemplate(outFile: File) {
+        FileOutputStream(outFile).use { fos ->
+            writeRecurringImportTemplateToStream(fos)
+        }
+    }
+
+    fun writeRecurringImportTemplateToStream(outStream: java.io.OutputStream) {
         val rows = listOf(
             XRow(
                 cells = listOf(
@@ -114,52 +121,62 @@ object ExcelWorkbookExporter {
             ),
             XRow(
                 listOf(
-                    XCell.Text("Milk Delivery", ST_DATA),
-                    XCell.Paise(42000L, ST_INR),
-                    XCell.Text("Weekly", ST_DATA),
-                    XCell.Text("Sun", ST_DATA),
-                    XCell.Text("Groceries", ST_DATA),
+                    XCell.Text("Daily Newspaper", ST_DATA),
+                    XCell.Paise(30000L, ST_INR),
+                    XCell.Text("Daily", ST_DATA),
+                    XCell.WholeNumber(1L, ST_DATA),
+                    XCell.Text("Other", ST_DATA),
                     XCell.Text("", ST_DATA)
                 )
             ),
             XRow(
                 listOf(
-                    XCell.Text("Fresh Fruits", ST_DATA_ALT),
-                    XCell.Paise(50000L, ST_INR_ALT),
+                    XCell.Text("Milk Delivery", ST_DATA_ALT),
+                    XCell.Paise(42000L, ST_INR_ALT),
                     XCell.Text("Weekly", ST_DATA_ALT),
-                    XCell.Text("Sat", ST_DATA_ALT),
+                    XCell.Text("Sun", ST_DATA_ALT),
                     XCell.Text("Groceries", ST_DATA_ALT),
                     XCell.Text("", ST_DATA_ALT)
                 )
             ),
             XRow(
                 listOf(
-                    XCell.Text("Vegetables & Greens", ST_DATA),
-                    XCell.Paise(60000L, ST_INR),
+                    XCell.Text("Fresh Fruits", ST_DATA),
+                    XCell.Paise(50000L, ST_INR),
                     XCell.Text("Weekly", ST_DATA),
-                    XCell.Text("Wed", ST_DATA),
+                    XCell.Text("Sat", ST_DATA),
                     XCell.Text("Groceries", ST_DATA),
                     XCell.Text("", ST_DATA)
                 )
             ),
             XRow(
                 listOf(
-                    XCell.Text("ACT Fibernet", ST_DATA_ALT),
-                    XCell.Paise(117900L, ST_INR_ALT),
-                    XCell.Text("Monthly", ST_DATA_ALT),
-                    XCell.WholeNumber(15L, ST_DATA_ALT),
-                    XCell.Text("Broadband / Mobile", ST_DATA_ALT),
-                    XCell.Text("actfibernet@icici", ST_DATA_ALT)
+                    XCell.Text("Vegetables & Greens", ST_DATA_ALT),
+                    XCell.Paise(60000L, ST_INR_ALT),
+                    XCell.Text("Weekly", ST_DATA_ALT),
+                    XCell.Text("Wed", ST_DATA_ALT),
+                    XCell.Text("Groceries", ST_DATA_ALT),
+                    XCell.Text("", ST_DATA_ALT)
                 )
             ),
             XRow(
                 listOf(
-                    XCell.Text("Electricity EB Bill", ST_DATA),
-                    XCell.Paise(185000L, ST_INR),
+                    XCell.Text("ACT Fibernet", ST_DATA),
+                    XCell.Paise(117900L, ST_INR),
                     XCell.Text("Monthly", ST_DATA),
-                    XCell.WholeNumber(5L, ST_DATA),
-                    XCell.Text("Utilities", ST_DATA),
-                    XCell.Text("", ST_DATA)
+                    XCell.WholeNumber(15L, ST_DATA),
+                    XCell.Text("Broadband / Mobile", ST_DATA),
+                    XCell.Text("actfibernet@icici", ST_DATA)
+                )
+            ),
+            XRow(
+                listOf(
+                    XCell.Text("Electricity EB Bill", ST_DATA_ALT),
+                    XCell.Paise(185000L, ST_INR_ALT),
+                    XCell.Text("Monthly", ST_DATA_ALT),
+                    XCell.WholeNumber(5L, ST_DATA_ALT),
+                    XCell.Text("Utilities", ST_DATA_ALT),
+                    XCell.Text("", ST_DATA_ALT)
                 )
             )
         )
@@ -171,7 +188,7 @@ object ExcelWorkbookExporter {
             mergedRanges = listOf("A1:F1"),
             freezeRows = 2
         )
-        writeWorkbookZip(outFile, listOf(sheet))
+        writeWorkbookZipToStream(outStream, listOf(sheet))
     }
 
     private fun buildExecutiveSummarySheet(
@@ -876,7 +893,13 @@ object ExcelWorkbookExporter {
     )
 
     private fun writeWorkbookZip(outFile: File, sheets: List<XSheet>) {
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
+        FileOutputStream(outFile).use { fos ->
+            writeWorkbookZipToStream(fos, sheets)
+        }
+    }
+
+    private fun writeWorkbookZipToStream(outStream: java.io.OutputStream, sheets: List<XSheet>) {
+        ZipOutputStream(BufferedOutputStream(outStream)).use { zos ->
             putXmlEntry(zos, "[Content_Types].xml", contentTypesXml(sheets.size))
             putXmlEntry(zos, "_rels/.rels", rootRelsXml())
             putXmlEntry(zos, "xl/workbook.xml", workbookXml(sheets))
