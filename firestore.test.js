@@ -502,3 +502,75 @@ test("7. Weekly recurring bills (Milk, Fruits, Veggies) allow WEEKLY frequency a
       })
   );
 });
+
+test("8. Budgets support MONTHLY, WEEKLY, and OCCASION (Marriage/Trip/Festival) plus LedgerEntry occasion tagging", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  // Weekly budget
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("WEEKLY_2026-W50_GROCERIES").set({
+      userId: ALICE_UID,
+      category: "GROCERIES",
+      limitPaise: 250000,
+      alertThresholdPct: 80,
+      monthKey: "2026-12",
+      budgetPeriod: "WEEKLY",
+      occasionType: "NONE",
+      weekKey: "2026-W50",
+      title: "Weekly Groceries",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Occasion budget (Marriage)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("occasion_marriage_1").set({
+      userId: ALICE_UID,
+      category: "OTHER",
+      limitPaise: 25000000,
+      alertThresholdPct: 85,
+      monthKey: "2026-12",
+      budgetPeriod: "OCCASION",
+      occasionType: "MARRIAGE",
+      title: "Sister's Marriage",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // LedgerEntry tagged to Occasion budget
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_wedding_1").set({
+      userId: ALICE_UID,
+      title: "Mandapam Advance",
+      entryType: "DEBIT_SELAVU",
+      amountPaise: 5000000,
+      category: "OTHER",
+      walletId: "w_bank",
+      walletName: "HDFC Bank",
+      contraDirection: "NONE",
+      settlementStatus: "NONE",
+      budgetId: "occasion_marriage_1",
+      budgetTitle: "Sister's Marriage",
+      entryDateMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid budgetPeriod must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("bad_period").set({
+      userId: ALICE_UID,
+      category: "GROCERIES",
+      limitPaise: 100000,
+      alertThresholdPct: 80,
+      monthKey: "2026-12",
+      budgetPeriod: "DECADE",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});

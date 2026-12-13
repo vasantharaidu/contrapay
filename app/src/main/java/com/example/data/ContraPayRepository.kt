@@ -197,6 +197,49 @@ class ContraPayRepository(
         }
     }
 
+    /**
+     * Deletes all personal ledger records (entries, budgets, recurring bills, contacts, wallets)
+     * for the signed-in user and re-initializes clean ₹0.00 starter wallets for a fresh start.
+     */
+    suspend fun clearAllUserDataAndStartFresh(userId: String): Result<Unit> =
+        runFirestoreWrite(OperationType.DELETE, "users/$userId") {
+            val uid = requireUserId(userId)
+            val subcollections = listOf("entries", "budgets", "bills", "contacts", "wallets")
+            for (sub in subcollections) {
+                val snap = userDoc(uid).collection(sub).get().await()
+                val docs = snap.documents
+                docs.chunked(200).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { doc -> batch.delete(doc.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // Re-seed clean ₹0.00 starter wallets so the user immediately has ready accounts
+            val defaults = listOf(
+                Triple("wallet_bank", "Primary Bank", WalletType.BANK),
+                Triple("wallet_cash", "Cash", WalletType.CASH),
+                Triple("wallet_upi", "UPI Wallet", WalletType.UPI),
+                Triple("wallet_card", "Credit Card", WalletType.CREDIT_CARD)
+            )
+            val seedBatch = db.batch()
+            defaults.forEach { (docId, name, type) ->
+                val ref = userDoc(uid).collection("wallets").document(docId)
+                seedBatch.set(
+                    ref,
+                    mapOf(
+                        "userId" to uid,
+                        "name" to name,
+                        "walletType" to type.name,
+                        "openingBalancePaise" to 0L,
+                        "createdAt" to serverTimestampValue(),
+                        "updatedAt" to serverTimestampValue()
+                    ).toFirestorePayload()
+                )
+            }
+            seedBatch.commit().await()
+        }
+
     suspend fun saveProfile(
         userId: String,
         displayName: String,
@@ -349,7 +392,9 @@ class ContraPayRepository(
         contraDirection: ContraDirection,
         settlementStatus: SettlementStatus,
         note: String?,
-        entryDateMillis: Long
+        entryDateMillis: Long,
+        budgetId: String? = null,
+        budgetTitle: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.CREATE, "users/$userId/entries") {
         val uid = requireUserId(userId)
         val safeTitle = title.trim().take(100)
@@ -372,6 +417,8 @@ class ContraPayRepository(
                 "contraDirection" to contraDirection.name,
                 "settlementStatus" to settlementStatus.name,
                 "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
+                "budgetId" to budgetId?.takeIf { it.isNotBlank() }?.take(128),
+                "budgetTitle" to budgetTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
                 "entryDateMillis" to entryDateMillis.coerceAtLeast(1L),
                 "createdAt" to serverTimestampValue(),
                 "updatedAt" to serverTimestampValue()
@@ -393,7 +440,9 @@ class ContraPayRepository(
         contraDirection: ContraDirection,
         settlementStatus: SettlementStatus,
         note: String?,
-        entryDateMillis: Long
+        entryDateMillis: Long,
+        budgetId: String? = null,
+        budgetTitle: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "users/$userId/entries/$entryId") {
         val uid = requireUserId(userId)
         require(entryId.isNotBlank()) { "Entry ID required" }
@@ -414,6 +463,8 @@ class ContraPayRepository(
                 "contraDirection" to contraDirection.name,
                 "settlementStatus" to settlementStatus.name,
                 "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
+                "budgetId" to budgetId?.takeIf { it.isNotBlank() }?.take(128),
+                "budgetTitle" to budgetTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
                 "entryDateMillis" to entryDateMillis.coerceAtLeast(1L),
                 "updatedAt" to serverTimestampValue()
             )
@@ -599,45 +650,128 @@ class ContraPayRepository(
         category: LedgerCategory,
         limitPaise: Long,
         alertThresholdPct: Int,
-        monthKey: String
+        monthKey: String,
+        budgetPeriod: BudgetPeriod = BudgetPeriod.MONTHLY,
+        occasionType: OccasionType = OccasionType.NONE,
+        title: String? = null,
+        weekKey: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/budgets") {
         val uid = requireUserId(userId)
         require(limitPaise > 0L && limitPaise <= 100_000_000_000L) { "Budget limit must be > ₹0.00" }
+        val safeCategory = if (category.budgetEligible) category else LedgerCategory.OTHER
         val safePct = alertThresholdPct.coerceIn(50, 100)
-        val col = userDoc(uid).collection("budgets")
-        if (budgetId.isNullOrBlank()) {
-            val docId = "${monthKey}_${category.name}"
-            val docRef = col.document(docId)
-            val snap = docRef.get().await()
-            if (snap.exists()) {
-                docRef.update(
-                    mapOf(
-                        "limitPaise" to limitPaise,
-                        "alertThresholdPct" to safePct,
-                        "updatedAt" to serverTimestampValue()
-                    )
-                ).await()
-            } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "category" to category.name,
-                        "limitPaise" to limitPaise,
-                        "alertThresholdPct" to safePct,
-                        "monthKey" to monthKey,
-                        "createdAt" to serverTimestampValue(),
-                        "updatedAt" to serverTimestampValue()
-                    ).toFirestorePayload()
-                ).await()
-            }
+        val safeTitle = title?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+        val safeWeekKey = if (budgetPeriod == BudgetPeriod.WEEKLY) {
+            (weekKey?.trim()?.take(10)?.takeIf { it.isNotEmpty() } ?: BillFrequency.currentWeekKey())
         } else {
-            col.document(budgetId).update(
+            null
+        }
+        val safeOccasion = if (budgetPeriod == BudgetPeriod.OCCASION) {
+            if (occasionType == OccasionType.NONE) OccasionType.CUSTOM else occasionType
+        } else {
+            OccasionType.NONE
+        }
+        val col = userDoc(uid).collection("budgets")
+        val targetDocId = if (!budgetId.isNullOrBlank()) {
+            budgetId
+        } else {
+            when (budgetPeriod) {
+                BudgetPeriod.MONTHLY -> "${monthKey}_${safeCategory.name}"
+                BudgetPeriod.WEEKLY -> "WEEKLY_${safeWeekKey}_${safeCategory.name}"
+                BudgetPeriod.OCCASION -> {
+                    val slug = (safeTitle ?: safeOccasion.defaultTitle)
+                        .lowercase()
+                        .replace(Regex("[^a-z0-9]+"), "_")
+                        .trim('_')
+                        .take(36)
+                        .ifBlank { "event" }
+                    "OCC_${safeOccasion.name}_${slug}"
+                }
+            }
+        }
+        val docRef = col.document(targetDocId)
+        val snap = docRef.get().await()
+        if (snap.exists()) {
+            docRef.update(
                 mapOf(
                     "limitPaise" to limitPaise,
                     "alertThresholdPct" to safePct,
+                    "title" to safeTitle,
+                    "budgetPeriod" to budgetPeriod.name,
+                    "occasionType" to safeOccasion.name,
+                    "weekKey" to safeWeekKey,
                     "updatedAt" to serverTimestampValue()
                 )
             ).await()
+        } else {
+            docRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "category" to safeCategory.name,
+                    "limitPaise" to limitPaise,
+                    "alertThresholdPct" to safePct,
+                    "monthKey" to monthKey,
+                    "title" to safeTitle,
+                    "budgetPeriod" to budgetPeriod.name,
+                    "occasionType" to safeOccasion.name,
+                    "weekKey" to safeWeekKey,
+                    "createdAt" to serverTimestampValue(),
+                    "updatedAt" to serverTimestampValue()
+                ).toFirestorePayload()
+            ).await()
+        }
+    }
+
+    /**
+     * Copies monthly budgets from a previous month into a target month without overwriting
+     * or duplicating categories that already exist in targetMonthKey.
+     */
+    suspend fun copyMonthlyBudgetsToMonth(
+        userId: String,
+        sourceMonthKey: String,
+        targetMonthKey: String
+    ): Result<Int> {
+        val path = "users/$userId/budgets"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = userDoc(uid).collection("budgets").get().await()
+            val all = snap.toObjects(MonthlyBudget::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val source = all.filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == sourceMonthKey }
+            val existingTargetCats = all
+                .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == targetMonthKey }
+                .map { it.category }
+                .toSet()
+
+            val toCreate = source.filter { it.category !in existingTargetCats }
+            if (toCreate.isEmpty()) return Result.success(0)
+
+            val col = userDoc(uid).collection("budgets")
+            val batch = db.batch()
+            toCreate.forEach { b ->
+                val ref = col.document("${targetMonthKey}_${b.category}")
+                batch.set(
+                    ref,
+                    mapOf(
+                        "userId" to uid,
+                        "category" to b.category,
+                        "limitPaise" to b.limitPaise,
+                        "alertThresholdPct" to b.alertThresholdPct.coerceIn(50, 100),
+                        "monthKey" to targetMonthKey,
+                        "title" to b.title?.take(80),
+                        "budgetPeriod" to BudgetPeriod.MONTHLY.name,
+                        "occasionType" to OccasionType.NONE.name,
+                        "createdAt" to serverTimestampValue(),
+                        "updatedAt" to serverTimestampValue()
+                    ).toFirestorePayload()
+                )
+            }
+            batch.commit().await()
+            Result.success(toCreate.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
         }
     }
 
@@ -751,49 +885,133 @@ class ContraPayRepository(
         batch.commit().await()
     }
 
+    data class ImportBillsSummary(
+        val createdCount: Int,
+        val updatedCount: Int,
+        val skippedDuplicates: Int
+    )
+
+    /**
+     * Duplicate-safe recurring bill importer:
+     *  - Matches existing bills by normalized (title, frequency).
+     *  - Skips exact duplicates (same budget, due day, category, UPI) instead of duplicating them.
+     *  - Updates existing bills in-place when budget or schedule changed (preserving payment history).
+     *  - Creates new documents only for genuinely new recurring items.
+     */
     suspend fun importRecurringBillsBatch(
         userId: String,
         rows: List<com.example.domain.ParsedRecurringBillRow>,
         wallet: AccountWallet
-    ): Result<Int> {
+    ): Result<ImportBillsSummary> {
         val path = "users/$userId/bills"
         return try {
             val uid = requireUserId(userId)
             val validRows = rows.filter { it.title.isNotBlank() && it.budgetPaise in 1L..100_000_000_000L }
             require(validRows.isNotEmpty()) { "No valid recurring expenses selected for import" }
 
+            fun normKey(title: String, freq: BillFrequency): String =
+                "${title.trim().lowercase().replace(Regex("\\s+"), " ")}|${freq.name}"
+
             val col = userDoc(uid).collection("bills")
-            validRows.chunked(150).forEach { chunk ->
+            val existingBills = col.get().await()
+                .toObjects(RecurringBill::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val existingByKey = existingBills.associateBy { normKey(it.title, it.frequencyEnum) }.toMutableMap()
+
+            // Deduplicate within the uploaded file itself (keep last occurrence if repeated in same file)
+            val dedupedIncoming = LinkedHashMap<String, com.example.domain.ParsedRecurringBillRow>()
+            var skippedDuplicates = 0
+            validRows.forEach { row ->
+                val key = normKey(row.title, row.frequency)
+                if (dedupedIncoming.containsKey(key)) {
+                    skippedDuplicates++
+                }
+                dedupedIncoming[key] = row
+            }
+
+            data class WriteOp(val existingId: String?, val row: com.example.domain.ParsedRecurringBillRow)
+            val ops = mutableListOf<WriteOp>()
+            var createdCount = 0
+            var updatedCount = 0
+
+            dedupedIncoming.forEach { (key, row) ->
+                val safeCategory = if (row.category.budgetEligible) row.category else LedgerCategory.OTHER
+                val safeDueDay = if (row.frequency == BillFrequency.WEEKLY) {
+                    row.dueDay.coerceIn(1, 7)
+                } else {
+                    row.dueDay.coerceIn(1, 31)
+                }
+                val safeUpi = row.payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                val existing = existingByKey[key]
+                if (existing != null) {
+                    val isExactDuplicate = existing.amountPaise == row.budgetPaise &&
+                        existing.dueDayOfMonth == safeDueDay &&
+                        existing.category == safeCategory.name &&
+                        (existing.payeeUpiId ?: "") == (safeUpi ?: "")
+                    if (isExactDuplicate) {
+                        skippedDuplicates++
+                    } else {
+                        ops.add(WriteOp(existing.id, row))
+                        updatedCount++
+                    }
+                } else {
+                    ops.add(WriteOp(null, row))
+                    createdCount++
+                }
+            }
+
+            ops.chunked(150).forEach { chunk ->
                 val batch = db.batch()
-                chunk.forEach { row ->
-                    val ref = col.document()
+                chunk.forEach { op ->
+                    val row = op.row
                     val safeCategory = if (row.category.budgetEligible) row.category else LedgerCategory.OTHER
                     val safeDueDay = if (row.frequency == BillFrequency.WEEKLY) {
                         row.dueDay.coerceIn(1, 7)
                     } else {
                         row.dueDay.coerceIn(1, 31)
                     }
-                    batch.set(
-                        ref,
-                        mapOf(
-                            "userId" to uid,
-                            "title" to row.title.trim().take(80),
-                            "category" to safeCategory.name,
-                            "amountPaise" to row.budgetPaise,
-                            "dueDayOfMonth" to safeDueDay,
-                            "walletId" to wallet.id,
-                            "walletName" to wallet.name.take(50),
-                            "payeeUpiId" to row.payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
-                            "frequency" to row.frequency.name,
-                            "active" to true,
-                            "createdAt" to serverTimestampValue(),
-                            "updatedAt" to serverTimestampValue()
-                        ).toFirestorePayload()
-                    )
+                    val safeUpi = row.payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                    if (op.existingId != null) {
+                        val ref = col.document(op.existingId)
+                        batch.update(
+                            ref,
+                            mapOf(
+                                "title" to row.title.trim().take(80),
+                                "category" to safeCategory.name,
+                                "amountPaise" to row.budgetPaise,
+                                "dueDayOfMonth" to safeDueDay,
+                                "walletId" to wallet.id,
+                                "walletName" to wallet.name.take(50),
+                                "payeeUpiId" to safeUpi,
+                                "frequency" to row.frequency.name,
+                                "active" to true,
+                                "updatedAt" to serverTimestampValue()
+                            )
+                        )
+                    } else {
+                        val ref = col.document()
+                        batch.set(
+                            ref,
+                            mapOf(
+                                "userId" to uid,
+                                "title" to row.title.trim().take(80),
+                                "category" to safeCategory.name,
+                                "amountPaise" to row.budgetPaise,
+                                "dueDayOfMonth" to safeDueDay,
+                                "walletId" to wallet.id,
+                                "walletName" to wallet.name.take(50),
+                                "payeeUpiId" to safeUpi,
+                                "frequency" to row.frequency.name,
+                                "active" to true,
+                                "createdAt" to serverTimestampValue(),
+                                "updatedAt" to serverTimestampValue()
+                            ).toFirestorePayload()
+                        )
+                    }
                 }
                 batch.commit().await()
             }
-            Result.success(validRows.size)
+
+            Result.success(ImportBillsSummary(createdCount, updatedCount, skippedDuplicates))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

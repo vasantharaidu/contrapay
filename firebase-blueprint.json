@@ -78,6 +78,8 @@
           "description": "Strict settlement lifecycle state."
         },
         "note": { "type": "string", "description": "Optional entry note (0..240 chars)." },
+        "budgetId": { "type": "string", "description": "Optional Occasion/Event budget ID linked to this expense." },
+        "budgetTitle": { "type": "string", "description": "Optional denormalized Occasion/Event budget title." },
         "entryDateMillis": { "type": "integer", "description": "Epoch milliseconds of the transaction date." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
@@ -108,9 +110,13 @@
           "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "OTHER"],
           "description": "Budget category."
         },
-        "limitPaise": { "type": "integer", "description": "Monthly limit in positive Long paise." },
+        "limitPaise": { "type": "integer", "description": "Budget limit in positive Long paise." },
         "alertThresholdPct": { "type": "integer", "description": "Safe warning threshold percentage (50..100)." },
         "monthKey": { "type": "string", "description": "YYYY-MM month identifier." },
+        "title": { "type": "string", "description": "Optional custom name for occasion or weekly budgets (e.g. Sister Marriage, Ooty Trip, Diwali)." },
+        "budgetPeriod": { "type": "string", "enum": ["MONTHLY", "WEEKLY", "OCCASION"], "description": "Budget cadence: Monthly, Weekly, or specific Occasion/Event." },
+        "occasionType": { "type": "string", "enum": ["NONE", "MARRIAGE", "TRIP", "FESTIVAL", "HOME_EVENT", "CUSTOM"], "description": "Occasion category when budgetPeriod is OCCASION." },
+        "weekKey": { "type": "string", "description": "Optional YYYY-Www ISO week key when budgetPeriod is WEEKLY." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },

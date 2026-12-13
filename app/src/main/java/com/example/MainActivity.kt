@@ -72,6 +72,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ContraContact
 import com.example.data.ContraPayRepository
 import com.example.data.LedgerEntry
+import com.example.data.MonthlyBudget
 import com.example.data.ThemePreferencesStore
 import com.example.domain.ScannedExpenseDraft
 import com.example.ui.auth.AuthScreen
@@ -195,6 +196,7 @@ private fun AuthenticatedContraPayShell(
     var scannedDraft by remember { mutableStateOf<ScannedExpenseDraft?>(null) }
     var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     var preselectedContact by remember { mutableStateOf<ContraContact?>(null) }
+    var preselectedBudget by remember { mutableStateOf<MonthlyBudget?>(null) }
 
     if (activeSubScreen != ProfileSubScreen.NONE) {
         BackHandler { activeSubScreen = ProfileSubScreen.NONE }
@@ -349,6 +351,7 @@ private fun AuthenticatedContraPayShell(
         val openNewEntry = { contact: ContraContact? ->
             editingEntry = null
             preselectedContact = contact
+            preselectedBudget = null
             showNewEntrySheet = true
         }
 
@@ -426,8 +429,18 @@ private fun AuthenticatedContraPayShell(
                                 )
                                 2 -> BillsBudgetsScreen(
                                     data = data,
-                                    onSaveBudget = { id, cat, limit, threshold ->
-                                        viewModel.upsertBudget(id, cat, limit, threshold)
+                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey ->
+                                        viewModel.upsertBudget(id, cat, limit, threshold, mKey, period, occ, title, wKey)
+                                    },
+                                    onCopyMonthlyBudgets = { src, dst ->
+                                        viewModel.copyMonthlyBudgets(src, dst)
+                                    },
+                                    onAddExpenseForBudget = { budget ->
+                                        editingEntry = null
+                                        preselectedContact = null
+                                        scannedDraft = null
+                                        preselectedBudget = budget
+                                        showNewEntrySheet = true
                                     },
                                     onDeleteBudget = { viewModel.deleteBudget(it) },
                                     onSaveBill = { id, title, cat, amt, day, wallet, upi, freq, active ->
@@ -450,6 +463,7 @@ private fun AuthenticatedContraPayShell(
                                     },
                                     onOpenSubScreen = { activeSubScreen = it },
                                     onOpenInvite = { showAppInviteDialog = true },
+                                    onClearAllData = { viewModel.clearAllDataAndStartFresh() },
                                     onSignOut = { signOutUser(credentialManager, scope) }
                                 )
                             }
@@ -572,6 +586,8 @@ private fun AuthenticatedContraPayShell(
             preselectedContact = preselectedContact,
             wallets = currentData.wallets.map { it.wallet },
             contacts = currentData.contacts,
+            activeBudgets = currentData.budgets.map { it.budget },
+            preselectedBudget = preselectedBudget,
             prefilledDraft = scannedDraft,
             onOpenScanner = {
                 showNewEntrySheet = false
@@ -581,19 +597,22 @@ private fun AuthenticatedContraPayShell(
                 showNewEntrySheet = false
                 editingEntry = null
                 preselectedContact = null
+                preselectedBudget = null
                 scannedDraft = null
             },
-            onSave = { id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis ->
-                viewModel.saveEntry(id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis)
+            onSave = { id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis, budgetId, budgetTitle ->
+                viewModel.saveEntry(id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis, budgetId, budgetTitle)
                 showNewEntrySheet = false
                 editingEntry = null
                 preselectedContact = null
+                preselectedBudget = null
                 scannedDraft = null
             },
             onDelete = { entryId ->
                 viewModel.deleteEntry(entryId)
                 showNewEntrySheet = false
                 editingEntry = null
+                preselectedBudget = null
                 scannedDraft = null
             }
         )

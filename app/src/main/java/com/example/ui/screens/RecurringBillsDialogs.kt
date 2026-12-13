@@ -175,37 +175,80 @@ fun RecordRecurringPaymentDialog(
  * Zero-permission Excel (.xlsx), CSV (.csv), and Notepad (.txt / direct paste) importer
  * for loading recurring expenses in bulk with live preview and selective import.
  */
+private enum class ImportMatchStatus {
+    NEW,
+    UPDATE,
+    DUPLICATE_SAME
+}
+
+private fun normBillKey(title: String, frequency: BillFrequency): String =
+    "${title.trim().lowercase().replace(Regex("\\s+"), " ")}|${frequency.name}"
+
 @Composable
 fun ImportRecurringBillsDialog(
     wallets: List<AccountWallet>,
+    existingBills: List<RecurringBill>,
     onDismiss: () -> Unit,
     onImportSelected: (List<ParsedRecurringBillRow>, AccountWallet) -> Unit,
     onDownloadExcelTemplate: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = LocalContraSurfaceTokens.current
     var mode by remember { mutableIntStateOf(0) } // 0 = File (.xlsx/.csv/.txt), 1 = Notepad Paste
     var notepadText by remember { mutableStateOf("") }
     var selectedWallet by remember { mutableStateOf(wallets.first()) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    val existingByKey = remember(existingBills) {
+        existingBills.associateBy { normBillKey(it.title, it.frequencyEnum) }
+    }
+
     val parsedRows = remember { mutableStateListOf<ParsedRecurringBillRow>() }
+    val matchStatuses = remember { mutableStateListOf<ImportMatchStatus>() }
     val selectedFlags = remember { mutableStateListOf<Boolean>() }
+
+    fun loadParsedRows(rows: List<ParsedRecurringBillRow>, sourceLabel: String) {
+        parsedRows.clear()
+        matchStatuses.clear()
+        selectedFlags.clear()
+        val seenInFile = mutableSetOf<String>()
+        var newCnt = 0
+        var updCnt = 0
+        var dupCnt = 0
+        rows.forEach { row ->
+            val key = normBillKey(row.title, row.frequency)
+            val existing = existingByKey[key]
+            val match = when {
+                !seenInFile.add(key) -> ImportMatchStatus.DUPLICATE_SAME
+                existing == null -> ImportMatchStatus.NEW
+                existing.amountPaise == row.budgetPaise &&
+                    existing.dueDayOfMonth == row.dueDay &&
+                    existing.categoryEnum == row.category &&
+                    (existing.payeeUpiId ?: "") == (row.payeeUpiId ?: "") -> ImportMatchStatus.DUPLICATE_SAME
+                else -> ImportMatchStatus.UPDATE
+            }
+            when (match) {
+                ImportMatchStatus.NEW -> newCnt++
+                ImportMatchStatus.UPDATE -> updCnt++
+                ImportMatchStatus.DUPLICATE_SAME -> dupCnt++
+            }
+            parsedRows.add(row)
+            matchStatuses.add(match)
+            // Exact duplicates are unchecked by default so reloading never creates duplicates!
+            selectedFlags.add(match != ImportMatchStatus.DUPLICATE_SAME)
+        }
+        errorText = null
+        statusText = "$sourceLabel: $newCnt new, $updCnt updates, $dupCnt exact duplicates auto-skipped"
+    }
 
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         RecurringBillImporter.parseFromUri(context, uri)
-            .onSuccess { rows ->
-                parsedRows.clear()
-                selectedFlags.clear()
-                parsedRows.addAll(rows)
-                repeat(rows.size) { selectedFlags.add(true) }
-                errorText = null
-                statusText = "Loaded ${rows.size} recurring expense${if (rows.size == 1) "" else "s"} from file"
-            }
+            .onSuccess { rows -> loadParsedRows(rows, "File loaded") }
             .onFailure { err ->
                 errorText = err.localizedMessage ?: "Could not parse selected file"
             }
@@ -239,7 +282,7 @@ fun ImportRecurringBillsDialog(
 
                 if (mode == 0) {
                     Text(
-                        text = "Pick an Excel (.xlsx), CSV (.csv), or Notepad (.txt) file with columns like Title, Budget Amount, Weekly/Monthly, Due Day, Category.",
+                        text = "Pick an Excel (.xlsx), CSV, or Notepad (.txt) file. Reloading identical items automatically skips duplicates; changed amounts update in-place.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -299,12 +342,7 @@ fun ImportRecurringBillsDialog(
                                 if (rows.isEmpty()) {
                                     errorText = "No valid rows found. Format: Title, Amount, Weekly/Monthly, Day"
                                 } else {
-                                    parsedRows.clear()
-                                    selectedFlags.clear()
-                                    parsedRows.addAll(rows)
-                                    repeat(rows.size) { selectedFlags.add(true) }
-                                    errorText = null
-                                    statusText = "Parsed ${rows.size} item${if (rows.size == 1) "" else "s"} from Notepad"
+                                    loadParsedRows(rows, "Notepad parsed")
                                 }
                             },
                             modifier = Modifier.weight(1f).testTag("parse_notepad_button")
@@ -362,11 +400,21 @@ fun ImportRecurringBillsDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         itemsIndexed(parsedRows) { index, row ->
-                            val checked = selectedFlags.getOrElse(index) { true }
+                            val checked = selectedFlags.getOrElse(index) { false }
+                            val match = matchStatuses.getOrElse(index) { ImportMatchStatus.NEW }
+                            val existing = existingByKey[normBillKey(row.title, row.frequency)]
                             val schedule = if (row.frequency == BillFrequency.WEEKLY) {
                                 "Weekly • Every ${BillFrequency.weekdayShortLabel(row.dueDay)}"
                             } else {
                                 "${row.frequency.displayName} • Day ${row.dueDay}"
+                            }
+                            val (statusBadge, statusColor) = when (match) {
+                                ImportMatchStatus.NEW -> "New" to tokens.receivableAccent
+                                ImportMatchStatus.UPDATE -> {
+                                    val oldTxt = existing?.let { ContraPaiseEngine.formatInr(it.amountPaise) } ?: ""
+                                    "Update ($oldTxt → ${ContraPaiseEngine.formatInr(row.budgetPaise)})" to MaterialTheme.colorScheme.primary
+                                }
+                                ImportMatchStatus.DUPLICATE_SAME -> "Duplicate (Same value — skipped)" to MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -374,6 +422,7 @@ fun ImportRecurringBillsDialog(
                             ) {
                                 Checkbox(
                                     checked = checked,
+                                    enabled = match != ImportMatchStatus.DUPLICATE_SAME,
                                     onCheckedChange = { isChecked ->
                                         if (index < selectedFlags.size) {
                                             selectedFlags[index] = isChecked
@@ -390,6 +439,11 @@ fun ImportRecurringBillsDialog(
                                         text = "$schedule • ${row.category.displayName}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = statusBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor
                                     )
                                 }
                                 Text(

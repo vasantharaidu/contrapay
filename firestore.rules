@@ -108,6 +108,8 @@ service cloud.firestore {
         data.contraDirection is string && data.contraDirection in ['NONE', 'THEY_OWE_YOU', 'YOU_OWE_THEM', 'MUTUAL_OFFSET'] &&
         data.settlementStatus is string && data.settlementStatus in ['NONE', 'PAYMENT_REQUESTED', 'AWAITING_CONFIRMATION', 'SETTLED'] &&
         (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 240)) &&
+        (!('budgetId' in data) || data.budgetId == null || (data.budgetId is string && data.budgetId.size() <= 128)) &&
+        (!('budgetTitle' in data) || data.budgetTitle == null || (data.budgetTitle is string && data.budgetTitle.size() <= 80)) &&
         data.entryDateMillis is int && data.entryDateMillis > 0 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -119,6 +121,10 @@ service cloud.firestore {
         data.limitPaise is int && data.limitPaise > 0 && data.limitPaise <= 100000000000 &&
         data.alertThresholdPct is int && data.alertThresholdPct >= 50 && data.alertThresholdPct <= 100 &&
         data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+        (!('title' in data) || data.title == null || (data.title is string && data.title.size() <= 80)) &&
+        (!('budgetPeriod' in data) || data.budgetPeriod == null || (data.budgetPeriod is string && data.budgetPeriod in ['MONTHLY', 'WEEKLY', 'OCCASION'])) &&
+        (!('occasionType' in data) || data.occasionType == null || (data.occasionType is string && data.occasionType in ['NONE', 'MARRIAGE', 'TRIP', 'FESTIVAL', 'HOME_EVENT', 'CUSTOM'])) &&
+        (!('weekKey' in data) || data.weekKey == null || (data.weekKey is string && data.weekKey.size() <= 10)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -266,7 +272,7 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'userId', 'title', 'entryType', 'amountPaise', 'category',
             'walletId', 'walletName', 'contactId', 'contactName',
-            'contraDirection', 'settlementStatus', 'note',
+            'contraDirection', 'settlementStatus', 'note', 'budgetId', 'budgetTitle',
             'entryDateMillis', 'createdAt', 'updatedAt'
           ]) &&
           isValidLedgerEntry(incoming(), userId);
@@ -288,7 +294,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'title', 'entryType', 'amountPaise', 'category',
                 'walletId', 'walletName', 'contactId', 'contactName',
-                'contraDirection', 'settlementStatus', 'note',
+                'contraDirection', 'settlementStatus', 'note', 'budgetId', 'budgetTitle',
                 'entryDateMillis', 'updatedAt'
               ])
             )
@@ -304,7 +310,11 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(budgetId) &&
           incoming().keys().hasAll(['userId', 'category', 'limitPaise', 'alertThresholdPct', 'monthKey', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'category', 'limitPaise', 'alertThresholdPct', 'monthKey', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'category', 'limitPaise', 'alertThresholdPct', 'monthKey',
+            'title', 'budgetPeriod', 'occasionType', 'weekKey',
+            'createdAt', 'updatedAt'
+          ]) &&
           isValidBudget(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -312,7 +322,9 @@ service cloud.firestore {
           isValidBudget(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['limitPaise', 'alertThresholdPct', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'limitPaise', 'alertThresholdPct', 'title', 'budgetPeriod', 'occasionType', 'weekKey', 'updatedAt'
+          ]);
 
         allow delete: if isOwner(userId) && isValidId(budgetId);
       }

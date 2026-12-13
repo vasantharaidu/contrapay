@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AccountWallet
 import com.example.data.AppLanguage
 import com.example.data.BillFrequency
+import com.example.data.BudgetPeriod
 import com.example.data.ContraContact
 import com.example.data.ContraDirection
 import com.example.data.ContraPayRepository
@@ -17,6 +18,7 @@ import com.example.data.GroupType
 import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
+import com.example.data.OccasionType
 import com.example.data.RecurringBill
 import com.example.data.SettlementStatus
 import com.example.data.SharedGroup
@@ -160,17 +162,39 @@ class ContraPayViewModel(
             currentMonthStartMillis = currentMonthStartMillis
         )
 
-        val monthSpentByCategory = core.entries
-            .filter { it.entryDateMillis >= currentMonthStartMillis && it.entryTypeEnum == EntryType.DEBIT_SELAVU }
-            .groupBy { it.category }
-            .mapValues { (_, list) -> list.sumOf { it.amountPaise } }
+        val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+        val currentWeek = BillFrequency.currentWeekKey()
+        val debitEntries = core.entries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
 
         val budgetProgress = budgets
-            .filter { it.monthKey == currentMonthKey }
             .map { b ->
+                val spent = when (b.budgetPeriodEnum) {
+                    BudgetPeriod.MONTHLY -> debitEntries
+                        .filter { entry ->
+                            entry.budgetId == b.id ||
+                                (entry.budgetId.isNullOrBlank() &&
+                                    monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
+                                    entry.category == b.category)
+                        }
+                        .sumOf { it.amountPaise }
+                    BudgetPeriod.WEEKLY -> {
+                        val targetWeek = b.weekKey?.takeIf { it.isNotBlank() } ?: currentWeek
+                        debitEntries
+                            .filter { entry ->
+                                entry.budgetId == b.id ||
+                                    (entry.budgetId.isNullOrBlank() &&
+                                        BillFrequency.weekKeyForMillis(entry.entryDateMillis) == targetWeek &&
+                                        entry.category == b.category)
+                            }
+                            .sumOf { it.amountPaise }
+                    }
+                    BudgetPeriod.OCCASION -> debitEntries
+                        .filter { entry -> entry.budgetId == b.id }
+                        .sumOf { it.amountPaise }
+                }
                 CategoryBudgetProgress(
                     budget = b,
-                    spentPaise = monthSpentByCategory[b.category] ?: 0L
+                    spentPaise = spent
                 )
             }
             .sortedByDescending { it.percentUsed }
@@ -274,6 +298,16 @@ class ContraPayViewModel(
         }
     }
 
+    fun clearAllDataAndStartFresh() {
+        viewModelScope.launch {
+            repository.clearAllUserDataAndStartFresh(currentUserId)
+                .onSuccess {
+                    _toastMessage.value = "All data cleared — fresh ₹0.00 ledger ready"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to clear data" }
+        }
+    }
+
     fun saveProfile(
         displayName: String,
         phone: String?,
@@ -326,7 +360,9 @@ class ContraPayViewModel(
         contraDirection: ContraDirection,
         settlementStatus: SettlementStatus,
         note: String?,
-        entryDateMillis: Long
+        entryDateMillis: Long,
+        budgetId: String? = null,
+        budgetTitle: String? = null
     ) {
         viewModelScope.launch {
             val result = if (existingEntryId.isNullOrBlank()) {
@@ -343,7 +379,9 @@ class ContraPayViewModel(
                     contraDirection = contraDirection,
                     settlementStatus = settlementStatus,
                     note = note,
-                    entryDateMillis = entryDateMillis
+                    entryDateMillis = entryDateMillis,
+                    budgetId = budgetId,
+                    budgetTitle = budgetTitle
                 )
             } else {
                 repository.updateEntry(
@@ -360,7 +398,9 @@ class ContraPayViewModel(
                     contraDirection = contraDirection,
                     settlementStatus = settlementStatus,
                     note = note,
-                    entryDateMillis = entryDateMillis
+                    entryDateMillis = entryDateMillis,
+                    budgetId = budgetId,
+                    budgetTitle = budgetTitle
                 )
             }
             result
@@ -420,11 +460,49 @@ class ContraPayViewModel(
         }
     }
 
-    fun upsertBudget(budgetId: String?, category: LedgerCategory, limitPaise: Long, alertThresholdPct: Int) {
+    fun upsertBudget(
+        budgetId: String?,
+        category: LedgerCategory,
+        limitPaise: Long,
+        alertThresholdPct: Int,
+        monthKey: String = currentMonthKey,
+        budgetPeriod: BudgetPeriod = BudgetPeriod.MONTHLY,
+        occasionType: OccasionType = OccasionType.NONE,
+        title: String? = null,
+        weekKey: String? = null
+    ) {
         viewModelScope.launch {
-            repository.upsertBudget(currentUserId, budgetId, category, limitPaise, alertThresholdPct, currentMonthKey)
-                .onSuccess { _toastMessage.value = "Budget updated for ${category.displayName}" }
+            repository.upsertBudget(
+                userId = currentUserId,
+                budgetId = budgetId,
+                category = category,
+                limitPaise = limitPaise,
+                alertThresholdPct = alertThresholdPct,
+                monthKey = monthKey,
+                budgetPeriod = budgetPeriod,
+                occasionType = occasionType,
+                title = title,
+                weekKey = weekKey
+            )
+                .onSuccess {
+                    val label = title?.takeIf { it.isNotBlank() } ?: category.displayName
+                    _toastMessage.value = "${budgetPeriod.displayName} budget saved for $label"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save budget" }
+        }
+    }
+
+    fun copyMonthlyBudgets(sourceMonthKey: String, targetMonthKey: String) {
+        viewModelScope.launch {
+            repository.copyMonthlyBudgetsToMonth(currentUserId, sourceMonthKey, targetMonthKey)
+                .onSuccess { count ->
+                    _toastMessage.value = if (count == 0) {
+                        "All budgets for $targetMonthKey already exist (no duplicates created)"
+                    } else {
+                        "Copied $count budget${if (count == 1) "" else "s"} from $sourceMonthKey to $targetMonthKey"
+                    }
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to copy budgets" }
         }
     }
 
@@ -488,8 +566,17 @@ class ContraPayViewModel(
     ) {
         viewModelScope.launch {
             repository.importRecurringBillsBatch(currentUserId, rows, wallet)
-                .onSuccess { count ->
-                    _toastMessage.value = "Imported $count recurring expense${if (count == 1) "" else "s"}"
+                .onSuccess { summary ->
+                    val parts = buildList {
+                        if (summary.createdCount > 0) add("${summary.createdCount} added")
+                        if (summary.updatedCount > 0) add("${summary.updatedCount} updated")
+                        if (summary.skippedDuplicates > 0) add("${summary.skippedDuplicates} duplicates skipped")
+                    }
+                    _toastMessage.value = if (parts.isEmpty()) {
+                        "No changes — all items already exist with the same values"
+                    } else {
+                        "Recurring import: ${parts.joinToString(" • ")}"
+                    }
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to import recurring expenses" }
         }

@@ -514,15 +514,15 @@ object ExcelWorkbookExporter {
             heightPt = 28
         )
 
-        // Part A: Category Budgets
+        // Part A: Monthly, Weekly & Occasion Budgets
         val secA = rows.size + 1
-        rows += sectionRow("A. MONTHLY CATEGORY BUDGETS VS ACTUAL SPEND", 9)
+        rows += sectionRow("A. BUDGETS VS ACTUAL SPEND (MONTHLY, WEEKLY & OCCASIONS)", 9)
         merges += "A$secA:I$secA"
 
         rows += XRow(
             listOf(
-                XCell.Text("Category", ST_HEADER),
-                XCell.Text("Month Key", ST_HEADER),
+                XCell.Text("Budget Name / Category", ST_HEADER),
+                XCell.Text("Cadence / Period", ST_HEADER),
                 XCell.Text("Budget Limit (₹)", ST_HEADER),
                 XCell.Text("Actual Spent (₹)", ST_HEADER),
                 XCell.Text("Variance (₹)", ST_HEADER),
@@ -535,7 +535,7 @@ object ExcelWorkbookExporter {
         )
 
         val monthSpentByCategory = filteredEntries
-            .filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
+            .filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU && it.budgetId.isNullOrBlank() }
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amountPaise } }
 
@@ -544,10 +544,15 @@ object ExcelWorkbookExporter {
             val alt = idx % 2 == 1
             val txt = if (alt) ST_DATA_ALT else ST_DATA
             val inr = if (alt) ST_INR_ALT else ST_INR
-            val spent = if (monthKey == "ALL" || monthKey == data.currentMonthKey) {
-                bp.spentPaise
-            } else {
+            val spent = if (bp.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY && monthKey != "ALL" && monthKey != bp.budget.monthKey) {
                 monthSpentByCategory[bp.budget.category] ?: 0L
+            } else {
+                bp.spentPaise
+            }
+            val periodBadge = when (bp.budget.budgetPeriodEnum) {
+                BudgetPeriod.MONTHLY -> "Monthly (${bp.budget.monthKey})"
+                BudgetPeriod.WEEKLY -> "Weekly (${bp.budget.weekKey ?: BillFrequency.currentWeekKey()})"
+                BudgetPeriod.OCCASION -> "Occasion (${bp.budget.occasionTypeEnum.displayName})"
             }
             val variance = bp.budget.limitPaise - spent
             val pct = if (bp.budget.limitPaise > 0L) ((spent * 100L) / bp.budget.limitPaise).toInt() else 0
@@ -559,8 +564,8 @@ object ExcelWorkbookExporter {
             val r = rows.size + 1
             rows += XRow(
                 listOf(
-                    XCell.Text(bp.budget.categoryEnum.displayName, txt),
-                    XCell.Text(bp.budget.monthKey, txt),
+                    XCell.Text(bp.budget.displayTitle, txt),
+                    XCell.Text(periodBadge, txt),
                     XCell.Paise(bp.budget.limitPaise, inr),
                     XCell.Paise(spent, inr),
                     XCell.Formula("C$r-D$r", if (variance >= 0L) ST_INR_POS else ST_INR_NEG),

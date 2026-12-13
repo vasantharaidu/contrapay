@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GroupAdd
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -94,6 +96,7 @@ fun ProfileScreen(
     onSaveProfile: (name: String, phone: String?, upiId: String?, lang: AppLanguage, persona: CopyPersona) -> Unit,
     onOpenSubScreen: (ProfileSubScreen) -> Unit,
     onOpenInvite: () -> Unit,
+    onClearAllData: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -101,6 +104,7 @@ fun ProfileScreen(
     val profile = data.profile
     val displayName = profile?.displayName?.ifBlank { "ContraPay User" } ?: "ContraPay User"
     var showEditProfile by remember { mutableStateOf(false) }
+    var showClearDataConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -235,6 +239,17 @@ fun ProfileScreen(
             )
         }
 
+        item(key = "menu_clear_all_data") {
+            ProfileMenuCard(
+                icon = Icons.Default.DeleteForever,
+                title = "Clear All Data & Start Fresh",
+                subtitle = "Reset entries, budgets, recurring bills, contacts & wallet balances to ₹0.00",
+                badge = "Reset",
+                onClick = { showClearDataConfirm = true },
+                testTag = "menu_clear_all_data"
+            )
+        }
+
         item(key = "sign_out_btn") {
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
@@ -260,6 +275,46 @@ fun ProfileScreen(
             onSave = { name, phone, upi ->
                 onSaveProfile(name, phone, upi, config.language, config.copyPersona)
                 showEditProfile = false
+            }
+        )
+    }
+
+    if (showClearDataConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearDataConfirm = false },
+            icon = {
+                Icon(
+                    Icons.Default.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Clear All Data & Start Fresh?") },
+            text = {
+                Text(
+                    text = "This will permanently delete all your personal ledger entries (${data.entries.size}), budgets (${data.budgets.size}), recurring bills (${data.bills.size}), contacts (${data.contacts.size}), and reset your starter wallets to ₹0.00.\n\nYour Google account and shared group history remain safe.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDataConfirm = false
+                        onClearAllData()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_all_data_button")
+                ) {
+                    Text("Clear & Start Fresh")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDataConfirm = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }

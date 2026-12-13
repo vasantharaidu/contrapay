@@ -145,6 +145,42 @@ enum class BillFrequency(val displayName: String) {
             val week = cal.get(java.util.Calendar.WEEK_OF_YEAR)
             return "%04d-W%02d".format(java.util.Locale.US, year, week)
         }
+
+        fun weekKeyForMillis(millis: Long): String {
+            val cal = java.util.Calendar.getInstance().apply {
+                firstDayOfWeek = java.util.Calendar.MONDAY
+                minimalDaysInFirstWeek = 4
+                timeInMillis = millis
+            }
+            val year = cal.get(java.util.Calendar.YEAR)
+            val week = cal.get(java.util.Calendar.WEEK_OF_YEAR)
+            return "%04d-W%02d".format(java.util.Locale.US, year, week)
+        }
+    }
+}
+
+enum class BudgetPeriod(val displayName: String) {
+    MONTHLY("Monthly"),
+    WEEKLY("Weekly"),
+    OCCASION("Occasion / Event");
+
+    companion object {
+        fun fromRaw(raw: String?): BudgetPeriod =
+            entries.firstOrNull { it.name == raw } ?: MONTHLY
+    }
+}
+
+enum class OccasionType(val displayName: String, val defaultTitle: String) {
+    NONE("General", ""),
+    MARRIAGE("Marriage / Wedding", "Wedding Budget"),
+    TRIP("Trip / Vacation", "Family Trip"),
+    FESTIVAL("Festival", "Festival Celebrations"),
+    HOME_EVENT("House / Function", "Home Function"),
+    CUSTOM("Custom Occasion", "Special Occasion");
+
+    companion object {
+        fun fromRaw(raw: String?): OccasionType =
+            entries.firstOrNull { it.name == raw } ?: NONE
     }
 }
 
@@ -208,6 +244,8 @@ data class LedgerEntry(
     val contraDirection: String = ContraDirection.NONE.name,
     val settlementStatus: String = SettlementStatus.NONE.name,
     val note: String? = null,
+    val budgetId: String? = null,
+    val budgetTitle: String? = null,
     val entryDateMillis: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -227,10 +265,18 @@ data class MonthlyBudget(
     val limitPaise: Long = 0L,
     val alertThresholdPct: Int = 80,
     val monthKey: String = "",
+    val title: String? = null,
+    val budgetPeriod: String = BudgetPeriod.MONTHLY.name,
+    val occasionType: String = OccasionType.NONE.name,
+    val weekKey: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
+    val budgetPeriodEnum: BudgetPeriod get() = BudgetPeriod.fromRaw(budgetPeriod)
+    val occasionTypeEnum: OccasionType get() = OccasionType.fromRaw(occasionType)
+    val displayTitle: String
+        get() = title?.trim()?.takeIf { it.isNotEmpty() } ?: categoryEnum.displayName
 }
 
 @Keep

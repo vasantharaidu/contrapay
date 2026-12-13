@@ -50,6 +50,7 @@ import com.example.data.ContraDirection
 import com.example.data.EntryType
 import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
+import com.example.data.MonthlyBudget
 import com.example.data.SettlementStatus
 import com.example.domain.ContraPaiseEngine
 import com.example.domain.ScannedExpenseDraft
@@ -63,6 +64,8 @@ fun NewEntrySheet(
     preselectedContact: ContraContact?,
     wallets: List<AccountWallet>,
     contacts: List<ContraContact>,
+    activeBudgets: List<MonthlyBudget> = emptyList(),
+    preselectedBudget: MonthlyBudget? = null,
     prefilledDraft: ScannedExpenseDraft? = null,
     onOpenScanner: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -77,7 +80,9 @@ fun NewEntrySheet(
         contraDirection: ContraDirection,
         settlementStatus: SettlementStatus,
         note: String?,
-        entryDateMillis: Long
+        entryDateMillis: Long,
+        budgetId: String?,
+        budgetTitle: String?
     ) -> Unit,
     onDelete: (String) -> Unit
 ) {
@@ -105,11 +110,17 @@ fun NewEntrySheet(
             existingEntry?.entryTypeEnum ?: EntryType.DEBIT_SELAVU
         )
     }
-    var category by remember(existingEntry?.id, prefilledDraft) {
+    var category by remember(existingEntry?.id, prefilledDraft, preselectedBudget?.id) {
         mutableStateOf(
             existingEntry?.categoryEnum
+                ?: preselectedBudget?.categoryEnum
                 ?: prefilledDraft?.category
                 ?: if (preselectedContact != null) LedgerCategory.CONTRA_IOU else LedgerCategory.GROCERIES
+        )
+    }
+    var selectedBudget by remember(existingEntry?.id, preselectedBudget?.id, activeBudgets) {
+        mutableStateOf(
+            activeBudgets.firstOrNull { it.id == existingEntry?.budgetId } ?: preselectedBudget
         )
     }
     var selectedWallet by remember(existingEntry?.id, prefilledDraft, wallets) {
@@ -348,6 +359,41 @@ fun NewEntrySheet(
                 }
             }
 
+            // Optional Budget / Occasion Tag (Marriage, Trip, Festival, Monthly, Weekly)
+            if (entryType == EntryType.DEBIT_SELAVU && activeBudgets.isNotEmpty()) {
+                Text(
+                    text = "Link to Budget / Occasion (Optional)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedBudget == null,
+                            onClick = { if (!isLockedSettled) selectedBudget = null },
+                            label = { Text("Auto by Category") }
+                        )
+                    }
+                    items(activeBudgets, key = { it.id }) { budget ->
+                        val suffix = when (budget.budgetPeriodEnum) {
+                            com.example.data.BudgetPeriod.OCCASION -> budget.occasionTypeEnum.displayName.substringBefore(" ")
+                            com.example.data.BudgetPeriod.WEEKLY -> "Weekly"
+                            com.example.data.BudgetPeriod.MONTHLY -> budget.monthKey
+                        }
+                        FilterChip(
+                            selected = selectedBudget?.id == budget.id,
+                            onClick = {
+                                if (!isLockedSettled) {
+                                    selectedBudget = budget
+                                    category = budget.categoryEnum
+                                }
+                            },
+                            label = { Text("${budget.displayTitle} ($suffix)") }
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
@@ -403,7 +449,9 @@ fun NewEntrySheet(
                                         if (selectedContact != null) contraDirection else ContraDirection.NONE,
                                         status,
                                         note.trim().takeIf { it.isNotEmpty() },
-                                        existingEntry?.entryDateMillis ?: System.currentTimeMillis()
+                                        existingEntry?.entryDateMillis ?: System.currentTimeMillis(),
+                                        if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.id else null,
+                                        if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null
                                     )
                                 }
                             }
