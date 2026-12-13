@@ -752,54 +752,183 @@ class ContraPayRepository(
         }
     }
 
+    data class CopyBudgetsSummary(
+        val createdCount: Int,
+        val updatedCount: Int,
+        val skippedCount: Int
+    )
+
     /**
-     * Copies monthly budgets from a previous month into a target month without overwriting
-     * or duplicating categories that already exist in targetMonthKey.
+     * Copies monthly budgets from a source month into a target month.
+     *  - Supports optional category filtering and optional overwrite of existing limits.
+     *  - Uses batch.update for existing docs (preserving createdAt) and batch.set for new docs.
      */
     suspend fun copyMonthlyBudgetsToMonth(
         userId: String,
         sourceMonthKey: String,
-        targetMonthKey: String
-    ): Result<Int> {
+        targetMonthKey: String,
+        selectedCategories: Set<String>? = null,
+        overwriteExisting: Boolean = false
+    ): Result<CopyBudgetsSummary> {
         val path = "users/$userId/budgets"
         return try {
             val uid = requireUserId(userId)
             val snap = userDoc(uid).collection("budgets").get().await()
             val all = snap.toObjects(MonthlyBudget::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val source = all.filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == sourceMonthKey }
-            val existingTargetCats = all
-                .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == targetMonthKey }
-                .map { it.category }
-                .toSet()
+            val source = all.filter {
+                it.budgetPeriodEnum == BudgetPeriod.MONTHLY &&
+                    it.monthKey == sourceMonthKey &&
+                    (selectedCategories == null || it.category in selectedCategories)
+            }
+            if (source.isEmpty()) return Result.success(CopyBudgetsSummary(0, 0, 0))
 
-            val toCreate = source.filter { it.category !in existingTargetCats }
-            if (toCreate.isEmpty()) return Result.success(0)
+            val existingTargetByCat = all
+                .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == targetMonthKey }
+                .associateBy { it.category }
 
             val col = userDoc(uid).collection("budgets")
             val batch = db.batch()
-            toCreate.forEach { b ->
-                val ref = col.document("${targetMonthKey}_${b.category}")
-                batch.set(
-                    ref,
-                    mapOf(
-                        "userId" to uid,
-                        "category" to b.category,
-                        "limitPaise" to b.limitPaise,
-                        "alertThresholdPct" to b.alertThresholdPct.coerceIn(50, 100),
-                        "monthKey" to targetMonthKey,
-                        "title" to b.title?.take(80),
-                        "budgetPeriod" to BudgetPeriod.MONTHLY.name,
-                        "occasionType" to OccasionType.NONE.name,
-                        "dueDayOfMonth" to b.dueDayOfMonth?.coerceIn(1, 31),
-                        "reminderEnabled" to b.reminderEnabled,
-                        "reminderDaysBefore" to b.reminderDaysBefore.coerceIn(0, 14),
-                        "createdAt" to serverTimestampValue(),
-                        "updatedAt" to serverTimestampValue()
-                    ).toFirestorePayload()
-                )
+            var createdCount = 0
+            var updatedCount = 0
+            var skippedCount = 0
+
+            source.forEach { b ->
+                val safeCategory = if (b.categoryEnum.budgetEligible) b.categoryEnum else LedgerCategory.OTHER
+                val safeTitle = b.title?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                val safeDueDay = b.dueDayOfMonth?.coerceIn(1, 31)
+                val safeReminderEnabled = b.reminderEnabled && safeDueDay != null
+                val safeReminderDays = b.reminderDaysBefore.coerceIn(0, 14)
+                val safeThreshold = b.alertThresholdPct.coerceIn(50, 100)
+                val safeLimit = b.limitPaise.coerceIn(1L, 100_000_000_000L)
+
+                val existing = existingTargetByCat[safeCategory.name]
+                if (existing != null) {
+                    if (overwriteExisting) {
+                        val ref = col.document(existing.id.ifBlank { "${targetMonthKey}_${safeCategory.name}" })
+                        batch.update(
+                            ref,
+                            mapOf(
+                                "limitPaise" to safeLimit,
+                                "alertThresholdPct" to safeThreshold,
+                                "title" to safeTitle,
+                                "budgetPeriod" to BudgetPeriod.MONTHLY.name,
+                                "occasionType" to OccasionType.NONE.name,
+                                "dueDayOfMonth" to safeDueDay,
+                                "reminderEnabled" to safeReminderEnabled,
+                                "reminderDaysBefore" to safeReminderDays,
+                                "updatedAt" to serverTimestampValue()
+                            )
+                        )
+                        updatedCount++
+                    } else {
+                        skippedCount++
+                    }
+                } else {
+                    val ref = col.document("${targetMonthKey}_${safeCategory.name}")
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "userId" to uid,
+                            "category" to safeCategory.name,
+                            "limitPaise" to safeLimit,
+                            "alertThresholdPct" to safeThreshold,
+                            "monthKey" to targetMonthKey,
+                            "title" to safeTitle,
+                            "budgetPeriod" to BudgetPeriod.MONTHLY.name,
+                            "occasionType" to OccasionType.NONE.name,
+                            "dueDayOfMonth" to safeDueDay,
+                            "reminderEnabled" to safeReminderEnabled,
+                            "reminderDaysBefore" to safeReminderDays,
+                            "createdAt" to serverTimestampValue(),
+                            "updatedAt" to serverTimestampValue()
+                        ).toFirestorePayload()
+                    )
+                    createdCount++
+                }
             }
-            batch.commit().await()
-            Result.success(toCreate.size)
+            if (createdCount > 0 || updatedCount > 0) {
+                batch.commit().await()
+            }
+            Result.success(CopyBudgetsSummary(createdCount, updatedCount, skippedCount))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Creates (or optionally updates) monthly budgets in targetMonthKey based on category spend totals
+     * from a previous month when the user had expenses last month without saved budget caps.
+     */
+    suspend fun createBudgetsFromMonthlySpend(
+        userId: String,
+        targetMonthKey: String,
+        categoryAmountsPaise: Map<LedgerCategory, Long>,
+        overwriteExisting: Boolean = false
+    ): Result<CopyBudgetsSummary> {
+        val path = "users/$userId/budgets"
+        return try {
+            val uid = requireUserId(userId)
+            val validEntries = categoryAmountsPaise.filter { (cat, amt) ->
+                cat.budgetEligible && amt in 1L..100_000_000_000L
+            }
+            if (validEntries.isEmpty()) return Result.success(CopyBudgetsSummary(0, 0, 0))
+
+            val snap = userDoc(uid).collection("budgets").get().await()
+            val existingTargetByCat = snap
+                .toObjects(MonthlyBudget::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == targetMonthKey }
+                .associateBy { it.category }
+
+            val col = userDoc(uid).collection("budgets")
+            val batch = db.batch()
+            var createdCount = 0
+            var updatedCount = 0
+            var skippedCount = 0
+
+            validEntries.forEach { (cat, amountPaise) ->
+                val existing = existingTargetByCat[cat.name]
+                if (existing != null) {
+                    if (overwriteExisting) {
+                        val ref = col.document(existing.id.ifBlank { "${targetMonthKey}_${cat.name}" })
+                        batch.update(
+                            ref,
+                            mapOf(
+                                "limitPaise" to amountPaise,
+                                "updatedAt" to serverTimestampValue()
+                            )
+                        )
+                        updatedCount++
+                    } else {
+                        skippedCount++
+                    }
+                } else {
+                    val ref = col.document("${targetMonthKey}_${cat.name}")
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "userId" to uid,
+                            "category" to cat.name,
+                            "limitPaise" to amountPaise,
+                            "alertThresholdPct" to 80,
+                            "monthKey" to targetMonthKey,
+                            "budgetPeriod" to BudgetPeriod.MONTHLY.name,
+                            "occasionType" to OccasionType.NONE.name,
+                            "reminderEnabled" to false,
+                            "reminderDaysBefore" to 2,
+                            "createdAt" to serverTimestampValue(),
+                            "updatedAt" to serverTimestampValue()
+                        ).toFirestorePayload()
+                    )
+                    createdCount++
+                }
+            }
+            if (createdCount > 0 || updatedCount > 0) {
+                batch.commit().await()
+            }
+            Result.success(CopyBudgetsSummary(createdCount, updatedCount, skippedCount))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

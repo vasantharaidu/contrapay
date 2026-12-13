@@ -890,8 +890,11 @@ private fun AuthenticatedContraPayShell(
                                             reminderDaysBefore = remDays
                                         )
                                     },
-                                    onCopyMonthlyBudgets = { src, dst ->
-                                        viewModel.copyMonthlyBudgets(src, dst)
+                                    onCopyMonthlyBudgets = { src, dst, selectedCats, overwrite ->
+                                        viewModel.copyMonthlyBudgets(src, dst, selectedCats, overwrite)
+                                    },
+                                    onCopySpendAsMonthlyBudgets = { src, dst, amountsMap, overwrite ->
+                                        viewModel.copySpendAsMonthlyBudgets(src, dst, amountsMap, overwrite)
                                     },
                                     onAddExpenseForBudget = { budget ->
                                         editingEntry = null

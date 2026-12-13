@@ -588,17 +588,62 @@ class ContraPayViewModel(
         }
     }
 
-    fun copyMonthlyBudgets(sourceMonthKey: String, targetMonthKey: String) {
+    fun copyMonthlyBudgets(
+        sourceMonthKey: String,
+        targetMonthKey: String,
+        selectedCategories: Set<String>? = null,
+        overwriteExisting: Boolean = false
+    ) {
         viewModelScope.launch {
-            repository.copyMonthlyBudgetsToMonth(currentUserId, sourceMonthKey, targetMonthKey)
-                .onSuccess { count ->
-                    _toastMessage.value = if (count == 0) {
-                        "All budgets for $targetMonthKey already exist (no duplicates created)"
+            repository.copyMonthlyBudgetsToMonth(
+                userId = currentUserId,
+                sourceMonthKey = sourceMonthKey,
+                targetMonthKey = targetMonthKey,
+                selectedCategories = selectedCategories,
+                overwriteExisting = overwriteExisting
+            )
+                .onSuccess { summary ->
+                    val parts = buildList {
+                        if (summary.createdCount > 0) add("${summary.createdCount} copied")
+                        if (summary.updatedCount > 0) add("${summary.updatedCount} updated")
+                        if (summary.skippedCount > 0) add("${summary.skippedCount} already existed")
+                    }
+                    _toastMessage.value = if (summary.createdCount == 0 && summary.updatedCount == 0) {
+                        "All selected budgets for $targetMonthKey already exist (enable overwrite to update limits)"
                     } else {
-                        "Copied $count budget${if (count == 1) "" else "s"} from $sourceMonthKey to $targetMonthKey"
+                        "Budgets ($sourceMonthKey → $targetMonthKey): ${parts.joinToString(" • ")}"
                     }
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to copy budgets" }
+        }
+    }
+
+    fun copySpendAsMonthlyBudgets(
+        sourceMonthKey: String,
+        targetMonthKey: String,
+        categoryAmountsPaise: Map<LedgerCategory, Long>,
+        overwriteExisting: Boolean = false
+    ) {
+        viewModelScope.launch {
+            repository.createBudgetsFromMonthlySpend(
+                userId = currentUserId,
+                targetMonthKey = targetMonthKey,
+                categoryAmountsPaise = categoryAmountsPaise,
+                overwriteExisting = overwriteExisting
+            )
+                .onSuccess { summary ->
+                    val parts = buildList {
+                        if (summary.createdCount > 0) add("${summary.createdCount} created")
+                        if (summary.updatedCount > 0) add("${summary.updatedCount} updated")
+                        if (summary.skippedCount > 0) add("${summary.skippedCount} skipped")
+                    }
+                    _toastMessage.value = if (summary.createdCount == 0 && summary.updatedCount == 0) {
+                        "Budgets for $targetMonthKey already exist for those categories"
+                    } else {
+                        "Copied $sourceMonthKey spend as $targetMonthKey budgets: ${parts.joinToString(" • ")}"
+                    }
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to create budgets from last month spend" }
         }
     }
 

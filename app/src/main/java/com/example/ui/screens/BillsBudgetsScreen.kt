@@ -106,7 +106,18 @@ fun BillsBudgetsScreen(
         reminderEnabled: Boolean,
         reminderDaysBefore: Int
     ) -> Unit,
-    onCopyMonthlyBudgets: (sourceMonthKey: String, targetMonthKey: String) -> Unit,
+    onCopyMonthlyBudgets: (
+        sourceMonthKey: String,
+        targetMonthKey: String,
+        selectedCategories: Set<String>?,
+        overwriteExisting: Boolean
+    ) -> Unit,
+    onCopySpendAsMonthlyBudgets: (
+        sourceMonthKey: String,
+        targetMonthKey: String,
+        categoryAmountsPaise: Map<LedgerCategory, Long>,
+        overwriteExisting: Boolean
+    ) -> Unit,
     onAddExpenseForBudget: (MonthlyBudget) -> Unit,
     onDeleteBudget: (String) -> Unit,
     onSaveBill: (
@@ -178,6 +189,7 @@ fun BillsBudgetsScreen(
     var selectedMonthKey by remember(data.currentMonthKey) { mutableStateOf(data.currentMonthKey) }
 
     var showBudgetDialog by remember { mutableStateOf(false) }
+    var showCopyBudgetDialog by remember { mutableStateOf(false) }
     var editingBudget by remember { mutableStateOf<MonthlyBudget?>(null) }
     var dialogInitialOccasion by remember { mutableStateOf(OccasionType.MARRIAGE) }
 
@@ -201,20 +213,28 @@ fun BillsBudgetsScreen(
         }
     }
 
-    // Most recent other month that has monthly budgets, for 1-tap "Repull Budget"
-    val repullSourceMonth = remember(data.budgets, selectedMonthKey) {
-        data.budgets
-            .filter { it.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.budget.monthKey != selectedMonthKey }
-            .map { it.budget.monthKey }
-            .distinct()
-            .sortedDescending()
-            .firstOrNull { it < selectedMonthKey }
-            ?: data.budgets
+    val previousMonthKey = remember(selectedMonthKey) { shiftMonthKey(selectedMonthKey, -1) }
+    val prevMonthBudgetCount = remember(data.budgets, previousMonthKey) {
+        data.budgets.count { it.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.budget.monthKey == previousMonthKey }
+    }
+    // Most recent other month that has monthly budgets (for helpful badge on Copy Last Month Budget button)
+    val repullSourceMonth = remember(data.budgets, selectedMonthKey, previousMonthKey) {
+        if (prevMonthBudgetCount > 0) {
+            previousMonthKey
+        } else {
+            data.budgets
                 .filter { it.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.budget.monthKey != selectedMonthKey }
                 .map { it.budget.monthKey }
                 .distinct()
                 .sortedDescending()
-                .firstOrNull()
+                .firstOrNull { it < selectedMonthKey }
+                ?: data.budgets
+                    .filter { it.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.budget.monthKey != selectedMonthKey }
+                    .map { it.budget.monthKey }
+                    .distinct()
+                    .sortedDescending()
+                    .firstOrNull()
+        }
     }
 
     LazyColumn(
@@ -336,17 +356,20 @@ fun BillsBudgetsScreen(
                             )
                         }
                     }
-                    if (repullSourceMonth != null) {
-                        OutlinedButton(
-                            onClick = { onCopyMonthlyBudgets(repullSourceMonth, selectedMonthKey) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("repull_monthly_budgets_button")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Repull Budgets from $repullSourceMonth → $selectedMonthKey")
-                        }
+                    val copyButtonLabel = when {
+                        prevMonthBudgetCount > 0 -> "Copy Last Month Budget ($previousMonthKey → $selectedMonthKey • $prevMonthBudgetCount)"
+                        repullSourceMonth != null -> "Copy Budget ($repullSourceMonth → $selectedMonthKey)"
+                        else -> "Copy Last Month Budget ($previousMonthKey → $selectedMonthKey)"
+                    }
+                    OutlinedButton(
+                        onClick = { showCopyBudgetDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("repull_monthly_budgets_button")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(copyButtonLabel)
                     }
                 }
 
@@ -902,6 +925,27 @@ fun BillsBudgetsScreen(
                 onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays)
                 showBudgetDialog = false
                 editingBudget = null
+            }
+        )
+    }
+
+    if (showCopyBudgetDialog) {
+        CopyMonthlyBudgetDialog(
+            targetMonthKey = selectedMonthKey,
+            allBudgets = data.budgets.map { it.budget },
+            allEntries = data.entries,
+            onDismiss = { showCopyBudgetDialog = false },
+            onCopyBudgets = { src, dst, selectedCats, overwrite ->
+                onCopyMonthlyBudgets(src, dst, selectedCats, overwrite)
+                showCopyBudgetDialog = false
+            },
+            onCopyFromSpend = { src, dst, amountsMap, overwrite ->
+                onCopySpendAsMonthlyBudgets(src, dst, amountsMap, overwrite)
+                showCopyBudgetDialog = false
+            },
+            onSwitchToMonth = { target ->
+                selectedMonthKey = target
+                showCopyBudgetDialog = false
             }
         )
     }
