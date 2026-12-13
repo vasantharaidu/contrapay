@@ -363,7 +363,7 @@ private fun AuthenticatedContraPayShell(
         }
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var activeSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
     var showNewEntrySheet by remember { mutableStateOf(false) }
     var showAppInviteDialog by remember { mutableStateOf(false) }

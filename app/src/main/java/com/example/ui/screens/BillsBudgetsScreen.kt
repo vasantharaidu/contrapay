@@ -176,7 +176,7 @@ fun BillsBudgetsScreen(
 
     var showBillDialog by remember { mutableStateOf(false) }
     var editingBill by remember { mutableStateOf<RecurringBill?>(null) }
-    var showImportDialog by remember { mutableStateOf(false) }
+    var showImportDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var billPreset by remember { mutableStateOf<RecurringBillPreset?>(null) }
     var payingBill by remember { mutableStateOf<RecurringBill?>(null) }
     var loggingDailyBill by remember { mutableStateOf<RecurringBill?>(null) }

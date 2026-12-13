@@ -192,6 +192,26 @@ object StatementExporter {
         }
     }
 
+    fun buildRecurringTemplateCsv(): String = buildString {
+        appendLine("Title,Budget Amount (INR),Frequency,Due Day (Mon-Sun or 1-31),Category,Payee UPI ID (Optional)")
+        appendLine("Daily Newspaper,300,Daily,1,Other,")
+        appendLine("Milk Delivery,420,Weekly,Sun,Groceries,")
+        appendLine("Fresh Fruits,500,Weekly,Sat,Groceries,")
+        appendLine("Vegetables & Greens,600,Weekly,Wed,Groceries,")
+        appendLine("ACT Fibernet,1179,Monthly,15,Broadband / Mobile,actfibernet@icici")
+        appendLine("Electricity EB Bill,1850,Monthly,5,Utilities,")
+    }
+
+    fun writeRecurringTemplateCsvToUri(context: Context, uri: android.net.Uri): Result<Unit> {
+        return runCatching {
+            val out = context.contentResolver.openOutputStream(uri)
+                ?: error("Could not open selected destination to save CSV template")
+            out.use { stream ->
+                stream.write(buildRecurringTemplateCsv().toByteArray(Charsets.UTF_8))
+            }
+        }
+    }
+
     fun exportRecurringTemplateXlsxAndShare(context: Context): Result<String> {
         return try {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
