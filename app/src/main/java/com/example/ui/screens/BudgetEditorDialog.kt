@@ -246,6 +246,19 @@ fun BudgetEditorDialog(
                     }
                 }
 
+                if (period == BudgetPeriod.MONTHLY) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text("Budget Item Name (optional, e.g. Rent, EB Bill)") },
+                        placeholder = { Text(selectedCategory.displayName) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("monthly_budget_title_input")
+                    )
+                }
+
                 OutlinedTextField(
                     value = limitInput,
                     onValueChange = { limitInput = it },
@@ -401,7 +414,11 @@ fun BudgetEditorDialog(
                             targetMonth,
                             period,
                             if (period == BudgetPeriod.OCCASION) occasionType else OccasionType.NONE,
-                            if (period == BudgetPeriod.OCCASION) titleInput.trim() else existingBudget?.title,
+                            when (period) {
+                                BudgetPeriod.OCCASION -> titleInput.trim()
+                                BudgetPeriod.MONTHLY -> titleInput.trim().takeIf { it.isNotBlank() }
+                                BudgetPeriod.WEEKLY -> existingBudget?.title
+                            },
                             if (period == BudgetPeriod.WEEKLY) (existingBudget?.weekKey ?: currentWeek) else null,
                             if (reminderEnabled) parsedDueDay else parsedDueDay?.takeIf { it in 1..31 },
                             reminderEnabled,

@@ -928,6 +928,9 @@ private fun AuthenticatedContraPayShell(
                                     onSavePlannedMonthlyBudgets = { dst, items, overwrite ->
                                         viewModel.savePlannedMonthlyBudgets(dst, items, overwrite)
                                     },
+                                    onMarkBudgetPaid = { budget, actualPaise, wallet ->
+                                        viewModel.markMonthlyBudgetPaid(budget, actualPaise, wallet)
+                                    },
                                     onAddExpenseForBudget = { budget ->
                                         editingEntry = null
                                         preselectedContact = null

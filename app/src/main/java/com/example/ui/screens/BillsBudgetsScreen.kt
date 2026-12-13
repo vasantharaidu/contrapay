@@ -112,6 +112,7 @@ fun BillsBudgetsScreen(
         items: List<PlannedMonthlyBudgetItem>,
         overwriteExisting: Boolean
     ) -> Unit,
+    onMarkBudgetPaid: (MonthlyBudget, Long, AccountWallet) -> Unit,
     onAddExpenseForBudget: (MonthlyBudget) -> Unit,
     onDeleteBudget: (String) -> Unit,
     onSaveBill: (
@@ -185,6 +186,7 @@ fun BillsBudgetsScreen(
     var showBudgetDialog by remember { mutableStateOf(false) }
     var showCopyBudgetDialog by remember { mutableStateOf(false) }
     var editingBudget by remember { mutableStateOf<MonthlyBudget?>(null) }
+    var payingBudgetItem by remember { mutableStateOf<CategoryBudgetProgress?>(null) }
     var dialogInitialOccasion by remember { mutableStateOf(OccasionType.MARRIAGE) }
 
     var showBillDialog by remember { mutableStateOf(false) }
@@ -350,10 +352,13 @@ fun BillsBudgetsScreen(
                             )
                         }
                     }
+                    val nextMonthFromSelected = remember(selectedMonthKey) { shiftMonthKey(selectedMonthKey, 1) }
                     val copyButtonLabel = when {
-                        prevMonthBudgetCount > 0 -> "Plan / Copy Last Month Budget ($previousMonthKey → $selectedMonthKey • $prevMonthBudgetCount)"
-                        repullSourceMonth != null -> "Plan / Copy Budget ($repullSourceMonth → $selectedMonthKey)"
-                        else -> "Plan Monthly Budget from Reference ($selectedMonthKey)"
+                        prevMonthBudgetCount > 0 -> "Copy Last Month Budget ($previousMonthKey → $selectedMonthKey • $prevMonthBudgetCount)"
+                        repullSourceMonth != null -> "Copy Budget ($repullSourceMonth → $selectedMonthKey)"
+                        filteredBudgets.isNotEmpty() -> "Copy $selectedMonthKey Budget → Next Month ($nextMonthFromSelected)"
+                        data.bills.any { it.active } -> "Copy Recurring Bills as $selectedMonthKey Budget"
+                        else -> "Copy / Plan Monthly Budget ($selectedMonthKey)"
                     }
                     OutlinedButton(
                         onClick = { showCopyBudgetDialog = true },
@@ -366,45 +371,62 @@ fun BillsBudgetsScreen(
                         Text(copyButtonLabel)
                     }
 
-                    // Mandatory vs Optional monthly budget totals bar
+                    // Monthly Accounting Control Sheet Summary (Budgeted vs Paid/Spent vs Remaining + Paid count)
                     if (filteredBudgets.isNotEmpty()) {
+                        val totalBudgeted = filteredBudgets.sumOf { it.budget.limitPaise }
                         val mandatoryTotal = filteredBudgets.filter { it.budget.mandatory }.sumOf { it.budget.limitPaise }
                         val optionalTotal = filteredBudgets.filter { !it.budget.mandatory }.sumOf { it.budget.limitPaise }
                         val spentTotal = filteredBudgets.sumOf { it.spentPaise }
+                        val remainingTotal = totalBudgeted - spentTotal
+                        val paidCount = filteredBudgets.count { it.spentPaise >= it.budget.limitPaise }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column {
-                                    Text("Mandatory", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(
-                                        text = ContraPaiseEngine.formatInr(mandatoryTotal),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text("Budgeted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            text = ContraPaiseEngine.formatInr(totalBudgeted),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("Paid ($paidCount/${filteredBudgets.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            text = ContraPaiseEngine.formatInr(spentTotal),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = if (remainingTotal >= 0L) "Balance Left" else "Over Budget",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = ContraPaiseEngine.formatInr(kotlin.math.abs(remainingTotal)),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                            color = if (remainingTotal >= 0L) tokens.receivableAccent else tokens.owedAccent
+                                        )
+                                    }
                                 }
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("Optional", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(
-                                        text = ContraPaiseEngine.formatInr(optionalTotal),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("Spent ($selectedMonthKey)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(
-                                        text = ContraPaiseEngine.formatInr(spentTotal),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                                        color = tokens.receivableAccent
-                                    )
-                                }
+                                Text(
+                                    text = "Mandatory: ${ContraPaiseEngine.formatInr(mandatoryTotal)}  •  Optional: ${ContraPaiseEngine.formatInr(optionalTotal)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -438,10 +460,19 @@ fun BillsBudgetsScreen(
 
         if (filteredBudgets.isEmpty()) {
             item(key = "empty_budgets") {
+                val quickSourceBudgets = remember(data.budgets, repullSourceMonth) {
+                    if (repullSourceMonth == null) emptyList()
+                    else data.budgets
+                        .map { it.budget }
+                        .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == repullSourceMonth }
+                }
+                val quickRecurringBills = remember(data.bills) {
+                    data.bills.filter { it.active && it.categoryEnum.budgetEligible && it.amountPaise > 0L }
+                }
                 ContraCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = when (selectedBudgetTab) {
@@ -453,13 +484,67 @@ fun BillsBudgetsScreen(
                         )
                         Text(
                             text = when (selectedBudgetTab) {
-                                BudgetPeriod.MONTHLY -> "Set category limits, edit anytime, or tap Repull to reuse a previous month's budgets without duplicates."
+                                BudgetPeriod.MONTHLY -> "Copy last month's budget as-is (all items start Unpaid at ₹0) — then add, edit, or remove any item for $selectedMonthKey."
                                 BudgetPeriod.WEEKLY -> "Set weekly spending caps for Groceries, Dining, Fuel, and more for $currentWeekKey."
                                 BudgetPeriod.OCCASION -> "Create dedicated budgets for Marriage, Trips, Festivals, or Home Functions and add expenses directly into them."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (selectedBudgetTab == BudgetPeriod.MONTHLY && (quickSourceBudgets.isNotEmpty() || quickRecurringBills.isNotEmpty())) {
+                            val quickItems = if (quickSourceBudgets.isNotEmpty()) {
+                                quickSourceBudgets.map { b ->
+                                    PlannedMonthlyBudgetItem(
+                                        category = b.categoryEnum,
+                                        title = b.title,
+                                        limitPaise = b.limitPaise,
+                                        mandatory = b.mandatory,
+                                        alertThresholdPct = b.alertThresholdPct,
+                                        dueDayOfMonth = b.dueDayOfMonth,
+                                        reminderEnabled = b.reminderEnabled,
+                                        reminderDaysBefore = b.reminderDaysBefore
+                                    )
+                                }
+                            } else {
+                                quickRecurringBills.map { bill ->
+                                    PlannedMonthlyBudgetItem(
+                                        category = bill.categoryEnum,
+                                        title = bill.title.trim().take(80),
+                                        limitPaise = bill.amountPaise,
+                                        mandatory = true,
+                                        alertThresholdPct = 80,
+                                        dueDayOfMonth = bill.dueDayOfMonth.takeIf { it in 1..31 },
+                                        reminderEnabled = bill.reminderEnabled,
+                                        reminderDaysBefore = bill.reminderDaysBefore.coerceIn(0, 14)
+                                    )
+                                }
+                            }
+                            val quickLabel = if (quickSourceBudgets.isNotEmpty()) {
+                                "Copy $repullSourceMonth As-Is (${quickItems.size} items, Unpaid)"
+                            } else {
+                                "Copy Recurring Bills (${quickItems.size} items, Unpaid)"
+                            }
+                            Button(
+                                onClick = {
+                                    onSavePlannedMonthlyBudgets(selectedMonthKey, quickItems, false)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("one_tap_copy_last_month_as_is_button")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(quickLabel)
+                            }
+                            OutlinedButton(
+                                onClick = { showCopyBudgetDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("review_before_copy_button")
+                            ) {
+                                Text("Review & Adjust Amounts Before Copying")
+                            }
+                        }
                     }
                 }
             }
@@ -467,6 +552,10 @@ fun BillsBudgetsScreen(
             items(filteredBudgets, key = { it.budget.id }) { item ->
                 BudgetProgressCard(
                     item = item,
+                    canMarkPaid = item.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY &&
+                        item.remainingPaise > 0L &&
+                        data.wallets.isNotEmpty(),
+                    onMarkPaid = { payingBudgetItem = item },
                     onEdit = {
                         editingBudget = item.budget
                         showBudgetDialog = true
@@ -842,7 +931,7 @@ fun BillsBudgetsScreen(
                                             fontFeatureSettings = "tnum"
                                         )
                                     )
-                                    if (bill.lastActualPaidPaise != null) {
+                                    if (isPaidThisCycle && bill.lastActualPaidPaise != null) {
                                         val actual = bill.lastActualPaidPaise
                                         val diff = bill.amountPaise - actual
                                         val varianceTag = when {
@@ -968,17 +1057,29 @@ fun BillsBudgetsScreen(
 
     if (showCopyBudgetDialog) {
         CopyMonthlyBudgetDialog(
-            targetMonthKey = selectedMonthKey,
+            initialTargetMonthKey = selectedMonthKey,
+            currentMonthKey = data.currentMonthKey,
+            availableMonths = availableMonths,
             allBudgets = data.budgets.map { it.budget },
             recurringBills = data.bills,
             onDismiss = { showCopyBudgetDialog = false },
             onSavePlannedBudgets = { dst, items, overwrite ->
+                selectedMonthKey = dst
                 onSavePlannedMonthlyBudgets(dst, items, overwrite)
                 showCopyBudgetDialog = false
-            },
-            onSwitchToMonth = { target ->
-                selectedMonthKey = target
-                showCopyBudgetDialog = false
+            }
+        )
+    }
+
+    val budgetBeingPaid = payingBudgetItem
+    if (budgetBeingPaid != null && data.wallets.isNotEmpty()) {
+        MarkBudgetPaidDialog(
+            item = budgetBeingPaid,
+            wallets = data.wallets.map { it.wallet },
+            onDismiss = { payingBudgetItem = null },
+            onConfirm = { actualPaise, wallet ->
+                onMarkBudgetPaid(budgetBeingPaid.budget, actualPaise, wallet)
+                payingBudgetItem = null
             }
         )
     }
@@ -1177,6 +1278,8 @@ private fun DuePaymentRemindersCard(
 @Composable
 private fun BudgetProgressCard(
     item: CategoryBudgetProgress,
+    canMarkPaid: Boolean = false,
+    onMarkPaid: () -> Unit = {},
     onEdit: () -> Unit,
     onAddExpense: () -> Unit,
     onAddCalendarAlert: () -> Unit,
@@ -1187,12 +1290,17 @@ private fun BudgetProgressCard(
     val remainingPaise = item.remainingPaise
     val progress = (pct / 100f).coerceIn(0f, 1f)
     val (statusLabel, tone, barColor) = when {
-        pct >= 100 -> Triple("Exceeded ($pct%)", BadgeTone.OWED, tokens.owedAccent)
+        item.spentPaise <= 0L -> Triple("Unpaid", BadgeTone.NEUTRAL, MaterialTheme.colorScheme.outline)
+        item.spentPaise > item.budget.limitPaise -> Triple("Over ($pct%)", BadgeTone.OWED, tokens.owedAccent)
+        item.spentPaise == item.budget.limitPaise -> Triple("Paid (100%)", BadgeTone.RECEIVABLE, tokens.receivableAccent)
         pct >= item.budget.alertThresholdPct -> Triple("Near Limit ($pct%)", BadgeTone.AWAITING, tokens.awaitingAccent)
-        else -> Triple("Safe ($pct%)", BadgeTone.RECEIVABLE, tokens.receivableAccent)
+        else -> Triple("Partial ($pct%)", BadgeTone.CONTRA, tokens.receivableAccent)
     }
     val subtitlePeriod = when (item.budget.budgetPeriodEnum) {
-        BudgetPeriod.MONTHLY -> "Monthly • ${item.budget.monthKey}"
+        BudgetPeriod.MONTHLY -> {
+            val catTag = if (!item.budget.title.isNullOrBlank()) "${item.budget.categoryEnum.displayName} • " else ""
+            "${catTag}Monthly • ${item.budget.monthKey}"
+        }
         BudgetPeriod.WEEKLY -> "Weekly • ${item.budget.weekKey ?: BillFrequency.currentWeekKey()}"
         BudgetPeriod.OCCASION -> item.budget.occasionTypeEnum.displayName
     }
@@ -1324,8 +1432,23 @@ private fun BudgetProgressCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (canMarkPaid) {
+                    Button(
+                        onClick = onMarkPaid,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("mark_budget_paid_${item.budget.id}")
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Mark Paid")
+                    }
+                }
                 FilledTonalButton(
                     onClick = onAddExpense,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
@@ -1333,7 +1456,7 @@ private fun BudgetProgressCard(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Add Expense")
+                    Text(if (canMarkPaid) "Expense" else "Add Expense")
                 }
                 IconButton(
                     onClick = onEdit,
@@ -1341,12 +1464,96 @@ private fun BudgetProgressCard(
                 ) {
                     Icon(Icons.Default.Edit, contentDescription = "Edit budget ${item.budget.displayTitle}", modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete budget ${item.budget.displayTitle}", modifier = Modifier.size(20.dp))
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_budget_${item.budget.id}")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Remove budget ${item.budget.displayTitle}", modifier = Modifier.size(20.dp))
                 }
             }
         }
     }
+}
+
+@Composable
+private fun MarkBudgetPaidDialog(
+    item: CategoryBudgetProgress,
+    wallets: List<AccountWallet>,
+    onDismiss: () -> Unit,
+    onConfirm: (actualPaidPaise: Long, wallet: AccountWallet) -> Unit
+) {
+    val suggestedPaise = item.remainingPaise.takeIf { it > 0L } ?: item.budget.limitPaise
+    var amountInput by remember(item.budget.id) {
+        val r = suggestedPaise / 100L
+        val p = suggestedPaise % 100L
+        mutableStateOf(if (p == 0L) r.toString() else "$r.${p.toString().padStart(2, '0')}")
+    }
+    var selectedWallet by remember(item.budget.id, wallets) { mutableStateOf(wallets.first()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mark Budget Paid") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${item.budget.displayTitle} (${item.budget.monthKey})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Budget: ${ContraPaiseEngine.formatInr(item.budget.limitPaise)} • Already Paid: ${ContraPaiseEngine.formatInr(item.spentPaise)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = {
+                        amountInput = it.filter { ch -> ch.isDigit() || ch == '.' }
+                        error = null
+                    },
+                    label = { Text("Actual Paid Amount (INR)") },
+                    prefix = { Text("₹") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mark_budget_paid_amount_input")
+                )
+                Text("Pay From Wallet:", style = MaterialTheme.typography.labelMedium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(wallets, key = { it.id }) { w ->
+                        FilterChip(
+                            selected = selectedWallet.id == w.id,
+                            onClick = { selectedWallet = w },
+                            label = { Text(w.name) }
+                        )
+                    }
+                }
+                if (error != null) {
+                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val paise = ContraPaiseEngine.parseInrToPaise(amountInput)
+                    if (paise == null || paise <= 0L) {
+                        error = "Enter a valid positive INR amount"
+                    } else {
+                        onConfirm(paise, selectedWallet)
+                    }
+                },
+                modifier = Modifier.testTag("confirm_mark_budget_paid_button")
+            ) {
+                Text("Record Payment")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

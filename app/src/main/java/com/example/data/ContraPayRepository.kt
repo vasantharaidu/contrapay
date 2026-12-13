@@ -1079,7 +1079,7 @@ class ContraPayRepository(
             budgetId
         } else {
             when (budgetPeriod) {
-                BudgetPeriod.MONTHLY -> "${monthKey}_${safeCategory.name}"
+                BudgetPeriod.MONTHLY -> monthlyBudgetDocId(monthKey, safeCategory, safeTitle)
                 BudgetPeriod.WEEKLY -> "WEEKLY_${safeWeekKey}_${safeCategory.name}"
                 BudgetPeriod.OCCASION -> {
                     val slug = (safeTitle ?: safeOccasion.defaultTitle)
@@ -1133,6 +1133,32 @@ class ContraPayRepository(
         }
     }
 
+    private fun monthlyBudgetItemKey(category: LedgerCategory, title: String?): String {
+        val cleanTitle = title?.trim()?.lowercase(java.util.Locale.US)?.replace(Regex("\\s+"), " ")
+        return if (cleanTitle.isNullOrBlank() || cleanTitle == category.displayName.lowercase(java.util.Locale.US)) {
+            "${category.name}::"
+        } else {
+            "${category.name}::$cleanTitle"
+        }
+    }
+
+    private fun monthlyBudgetDocId(monthKey: String, category: LedgerCategory, title: String?): String {
+        val cleanTitle = title?.trim()
+        if (cleanTitle.isNullOrBlank() || cleanTitle.equals(category.displayName, ignoreCase = true)) {
+            return "${monthKey}_${category.name}"
+        }
+        val slug = cleanTitle
+            .lowercase(java.util.Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(40)
+        return if (slug.isBlank()) {
+            "${monthKey}_${category.name}"
+        } else {
+            "${monthKey}_${category.name}_$slug"
+        }
+    }
+
     data class CopyBudgetsSummary(
         val createdCount: Int,
         val updatedCount: Int,
@@ -1140,8 +1166,10 @@ class ContraPayRepository(
     )
 
     /**
-     * Saves user-planned monthly budgets into targetMonthKey cleanly (never copying paid/spent history).
-     * Each item carries its user-adjusted limitPaise and Mandatory/Optional choice.
+     * Copies / saves user-planned monthly budget line items into targetMonthKey cleanly as-is
+     * (exact item names, categories, budgeted limits, mandatory flags, due days & reminders)
+     * with ZERO paid status or spent history carried over.
+     * Supports multiple distinct line items inside the same category (e.g. House Rent & EB Bill under Utilities).
      */
     suspend fun savePlannedMonthlyBudgets(
         userId: String,
@@ -1156,35 +1184,64 @@ class ContraPayRepository(
             if (validItems.isEmpty()) return Result.success(CopyBudgetsSummary(0, 0, 0))
 
             val snap = userDoc(uid).collection("budgets").get().await()
-            val existingTargetByCat = snap
+            val existingTargetByKey = snap
                 .toObjects(MonthlyBudget::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == targetMonthKey }
-                .associateBy { it.category }
+                .associateBy { monthlyBudgetItemKey(it.categoryEnum, it.title) }
 
             val col = userDoc(uid).collection("budgets")
-            val batch = db.batch()
+            val seenDocIds = mutableSetOf<String>()
             var createdCount = 0
             var updatedCount = 0
             var skippedCount = 0
 
+            val pendingOps = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Pair<Boolean, Map<String, Any?>>>>()
+
             validItems.forEach { item ->
                 val safeCategory = if (item.category.budgetEligible) item.category else LedgerCategory.OTHER
-                val safeTitle = item.title?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                val rawTitle = item.title?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                val safeTitle = rawTitle?.takeUnless { it.equals(safeCategory.displayName, ignoreCase = true) }
                 val safeDueDay = item.dueDayOfMonth?.coerceIn(1, 31)
                 val safeReminderEnabled = item.reminderEnabled && safeDueDay != null
                 val safeReminderDays = item.reminderDaysBefore.coerceIn(0, 14)
                 val safeThreshold = item.alertThresholdPct.coerceIn(50, 100)
                 val safeLimit = item.limitPaise.coerceIn(1L, 100_000_000_000L)
 
-                val existing = existingTargetByCat[safeCategory.name]
+                val itemKey = monthlyBudgetItemKey(safeCategory, safeTitle)
+                val existing = existingTargetByKey[itemKey]
                 if (existing != null) {
                     if (overwriteExisting) {
-                        val ref = col.document(existing.id.ifBlank { "${targetMonthKey}_${safeCategory.name}" })
-                        batch.update(
-                            ref,
-                            mapOf(
+                        val docId = existing.id.ifBlank { monthlyBudgetDocId(targetMonthKey, safeCategory, safeTitle) }
+                        if (seenDocIds.add(docId)) {
+                            pendingOps.add(
+                                col.document(docId) to (true to mapOf(
+                                    "limitPaise" to safeLimit,
+                                    "alertThresholdPct" to safeThreshold,
+                                    "title" to safeTitle,
+                                    "budgetPeriod" to BudgetPeriod.MONTHLY.name,
+                                    "occasionType" to OccasionType.NONE.name,
+                                    "dueDayOfMonth" to safeDueDay,
+                                    "reminderEnabled" to safeReminderEnabled,
+                                    "reminderDaysBefore" to safeReminderDays,
+                                    "mandatory" to item.mandatory,
+                                    "updatedAt" to serverTimestampValue()
+                                ))
+                            )
+                            updatedCount++
+                        }
+                    } else {
+                        skippedCount++
+                    }
+                } else {
+                    val docId = monthlyBudgetDocId(targetMonthKey, safeCategory, safeTitle)
+                    if (seenDocIds.add(docId)) {
+                        pendingOps.add(
+                            col.document(docId) to (false to mapOf(
+                                "userId" to uid,
+                                "category" to safeCategory.name,
                                 "limitPaise" to safeLimit,
                                 "alertThresholdPct" to safeThreshold,
+                                "monthKey" to targetMonthKey,
                                 "title" to safeTitle,
                                 "budgetPeriod" to BudgetPeriod.MONTHLY.name,
                                 "occasionType" to OccasionType.NONE.name,
@@ -1192,38 +1249,25 @@ class ContraPayRepository(
                                 "reminderEnabled" to safeReminderEnabled,
                                 "reminderDaysBefore" to safeReminderDays,
                                 "mandatory" to item.mandatory,
+                                "createdAt" to serverTimestampValue(),
                                 "updatedAt" to serverTimestampValue()
-                            )
+                            ).toFirestorePayload())
                         )
-                        updatedCount++
-                    } else {
-                        skippedCount++
+                        createdCount++
                     }
-                } else {
-                    val ref = col.document("${targetMonthKey}_${safeCategory.name}")
-                    batch.set(
-                        ref,
-                        mapOf(
-                            "userId" to uid,
-                            "category" to safeCategory.name,
-                            "limitPaise" to safeLimit,
-                            "alertThresholdPct" to safeThreshold,
-                            "monthKey" to targetMonthKey,
-                            "title" to safeTitle,
-                            "budgetPeriod" to BudgetPeriod.MONTHLY.name,
-                            "occasionType" to OccasionType.NONE.name,
-                            "dueDayOfMonth" to safeDueDay,
-                            "reminderEnabled" to safeReminderEnabled,
-                            "reminderDaysBefore" to safeReminderDays,
-                            "mandatory" to item.mandatory,
-                            "createdAt" to serverTimestampValue(),
-                            "updatedAt" to serverTimestampValue()
-                        ).toFirestorePayload()
-                    )
-                    createdCount++
                 }
             }
-            if (createdCount > 0 || updatedCount > 0) {
+
+            pendingOps.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (ref, pair) ->
+                    val (isUpdate, data) = pair
+                    if (isUpdate) {
+                        batch.update(ref, data)
+                    } else {
+                        batch.set(ref, data)
+                    }
+                }
                 batch.commit().await()
             }
             Result.success(CopyBudgetsSummary(createdCount, updatedCount, skippedCount))

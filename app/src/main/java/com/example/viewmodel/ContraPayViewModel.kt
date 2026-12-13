@@ -213,17 +213,45 @@ class ContraPayViewModel(
                 val currentWeek = BillFrequency.currentWeekKey()
                 val debitEntries = core.entries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }
 
+                // Group monthly budgets by (monthKey, category) so multiple itemized lines (e.g. Rent & EB Bill)
+                // NEVER double-count unlinked debit entries in the same category!
+                val monthlyByMonthAndCat = budgets
+                    .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY }
+                    .groupBy { it.monthKey to it.category }
+
                 val budgetProgress = budgets
                     .map { b ->
                         val spent = when (b.budgetPeriodEnum) {
-                            BudgetPeriod.MONTHLY -> debitEntries
-                                .filter { entry ->
-                                    monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
-                                        (entry.budgetId == b.id ||
-                                            ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
-                                                entry.category == b.category))
+                            BudgetPeriod.MONTHLY -> {
+                                val siblings = monthlyByMonthAndCat[b.monthKey to b.category].orEmpty()
+                                val hasMultipleInCat = siblings.size > 1
+                                val ownTitleLower = b.title?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+                                val titledSiblings = siblings.mapNotNull { sib ->
+                                    sib.title?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let { sib.id to it }
                                 }
-                                .sumOf { it.amountPaise }
+                                debitEntries
+                                    .filter { entry ->
+                                        if (monthFmt.format(Date(entry.entryDateMillis)) != b.monthKey) return@filter false
+                                        // 1. Explicitly linked to this exact budget line item
+                                        if (entry.budgetId == b.id) return@filter true
+                                        // 2. Linked to a different budget item -> never count here
+                                        val isUnlinked = entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")
+                                        if (!isUnlinked || entry.category != b.category) return@filter false
+                                        // 3. Single budget for this (month, category) -> count all unlinked spend in this category
+                                        if (!hasMultipleInCat) return@filter true
+                                        // 4. Multiple itemized budgets in same (month, category): match by title or untitled fallback
+                                        val entryTitleLower = entry.title.trim().lowercase(Locale.US)
+                                        if (ownTitleLower != null) {
+                                            entryTitleLower.contains(ownTitleLower) || ownTitleLower.contains(entryTitleLower)
+                                        } else {
+                                            // Catch-all untitled category budget only absorbs entries that don't match any titled sibling
+                                            titledSiblings.none { (_, sibTitle) ->
+                                                entryTitleLower.contains(sibTitle) || sibTitle.contains(entryTitleLower)
+                                            }
+                                        }
+                                    }
+                                    .sumOf { it.amountPaise }
+                            }
                             BudgetPeriod.WEEKLY -> {
                                 val targetWeek = b.weekKey?.takeIf { it.isNotBlank() } ?: currentWeek
                                 debitEntries
@@ -244,7 +272,11 @@ class ContraPayViewModel(
                             spentPaise = spent
                         )
                     }
-                    .sortedByDescending { it.percentUsed }
+                    .sortedWith(
+                        compareByDescending<CategoryBudgetProgress> { it.budget.mandatory }
+                            .thenByDescending { it.percentUsed }
+                            .thenBy { it.budget.displayTitle.lowercase(Locale.US) }
+                    )
 
                 val dailyBillSpentMap: Map<String, Long> = bills
                     .filter { it.frequencyEnum == BillFrequency.DAILY }
@@ -678,19 +710,75 @@ class ContraPayViewModel(
                         if (summary.skippedCount > 0) add("${summary.skippedCount} skipped")
                     }
                     _toastMessage.value = if (summary.createdCount == 0 && summary.updatedCount == 0) {
-                        "All selected budgets for $targetMonthKey already exist (turn on update to overwrite)"
+                        "All selected items already exist in $targetMonthKey (enable Replace to update)"
                     } else {
-                        "Budgets for $targetMonthKey ready (₹0 spent): ${parts.joinToString(" • ")}"
+                        "Copied to $targetMonthKey (Unpaid • ₹0 spent): ${parts.joinToString(" • ")}"
                     }
                 }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save planned monthly budgets" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to copy monthly budgets" }
         }
+    }
+
+    /**
+     * Records an accounting debit payment strictly in the budget's own month (budget.monthKey),
+     * linking it directly to that budget item so its status becomes Paid without affecting any other month.
+     */
+    fun markMonthlyBudgetPaid(
+        budget: MonthlyBudget,
+        actualPaidPaise: Long,
+        wallet: AccountWallet
+    ) {
+        viewModelScope.launch {
+            val safeAmount = actualPaidPaise.coerceAtLeast(1L)
+            val entryMillis = defaultMillisForBudgetMonth(budget.monthKey, budget.dueDayOfMonth)
+            repository.addEntry(
+                userId = currentUserId,
+                title = budget.displayTitle,
+                entryType = EntryType.DEBIT_SELAVU,
+                amountPaise = safeAmount,
+                category = budget.categoryEnum,
+                walletId = wallet.id,
+                walletName = wallet.name,
+                contactId = null,
+                contactName = null,
+                contraDirection = ContraDirection.NONE,
+                settlementStatus = SettlementStatus.SETTLED,
+                note = "Budget payment for ${budget.monthKey}",
+                entryDateMillis = entryMillis,
+                budgetId = budget.id,
+                budgetTitle = budget.displayTitle,
+                spentByName = null,
+                receiptPath = null
+            )
+                .onSuccess {
+                    val paidText = ContraPaiseEngine.formatInr(safeAmount)
+                    _toastMessage.value = "${budget.displayTitle} marked Paid ($paidText • ${budget.monthKey})"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to record budget payment" }
+        }
+    }
+
+    private fun defaultMillisForBudgetMonth(monthKey: String, dueDayOfMonth: Int?): Long {
+        if (monthKey == currentMonthKey) return System.currentTimeMillis()
+        val fmt = SimpleDateFormat("yyyy-MM", Locale.US)
+        val parsed = runCatching { fmt.parse(monthKey) }.getOrNull() ?: return System.currentTimeMillis()
+        val cal = Calendar.getInstance().apply {
+            time = parsed
+            val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+            val targetDay = (dueDayOfMonth ?: 1).coerceIn(1, maxDay)
+            set(Calendar.DAY_OF_MONTH, targetDay)
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
     }
 
     fun deleteBudget(budgetId: String) {
         viewModelScope.launch {
             repository.deleteBudget(currentUserId, budgetId)
-                .onSuccess { _toastMessage.value = "Budget removed" }
+                .onSuccess { _toastMessage.value = "Budget item removed" }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to remove budget" }
         }
     }

@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,14 +72,16 @@ data class PlannedMonthlyBudgetItem(
 )
 
 private enum class BudgetReferenceSource(val label: String) {
-    PREVIOUS_BUDGETS("Last / Prior Budget"),
-    RECURRING_REFERENCE("Recurring Bills Ref"),
+    PREVIOUS_BUDGETS("Last / Prior Month"),
+    RECURRING_REFERENCE("Recurring Bills"),
     ALL_CATEGORIES("All Categories")
 }
 
 private data class ReferenceBudgetSeed(
+    val itemKey: String,
     val category: LedgerCategory,
     val title: String?,
+    val displayTitle: String,
     val suggestedLimitPaise: Long,
     val defaultMandatory: Boolean,
     val alertThresholdPct: Int,
@@ -99,6 +102,15 @@ fun shiftMonthKey(monthKey: String, deltaMonths: Int): String {
     return fmt.format(cal.time)
 }
 
+private fun budgetSeedItemKey(category: LedgerCategory, title: String?): String {
+    val cleanTitle = title?.trim()?.lowercase(Locale.US)?.replace(Regex("\\s+"), " ")
+    return if (cleanTitle.isNullOrBlank() || cleanTitle == category.displayName.lowercase(Locale.US)) {
+        "${category.name}::"
+    } else {
+        "${category.name}::$cleanTitle"
+    }
+}
+
 private fun formatPaiseForInput(paise: Long): String {
     if (paise <= 0L) return ""
     val rupees = paise / 100L
@@ -107,17 +119,20 @@ private fun formatPaiseForInput(paise: Long): String {
 }
 
 /**
- * Smart Monthly Budget Reference & Planner Dialog:
- *  - NEVER copies paid details, paid status, or spent history — every budget created starts clean at ₹0 spent!
- *  - Lets users copy existing budgets from last month / any earlier month, OR reuse saved Recurring Bills
- *    as a monthly reference (no need to re-upload an Excel/CSV template every month!), OR plan all categories
- *    even if no budget amount was added previously.
- *  - Inline editable INR budget amount with -500 / +500 quick steppers to increase or decrease limits freely.
- *  - Per-item Include checkbox AND Mandatory / Optional toggle so the user decides which expenses are mandatory.
+ * Chartered-Accountant-Grade "Copy Last Month Budget" Carry-Forward Dialog:
+ *  - Copies EVERY budget line item AS-IS (exact item name, category, budgeted amount, Mandatory/Optional,
+ *    due day & reminder) EXCEPT Paid Status — every copied item starts strictly at UNPAID (₹0.00 spent).
+ *  - Preserves multiple named line items inside the same category (e.g. House Rent & Electricity Bill under Utilities).
+ *  - Includes explicit Copy From -> Copy To month selectors so users never hit a dead-end when opening
+ *    from an already-budgeted month (auto-defaults to copying Current Month -> Next Month!).
+ *  - Also lets users copy individual Recurring Bills (from Excel/CSV template upload) or add new items inline.
+ *  - After copying, automatically switches the screen to the target month so users can add, edit, or remove any item.
  */
 @Composable
 fun CopyMonthlyBudgetDialog(
-    targetMonthKey: String,
+    initialTargetMonthKey: String,
+    currentMonthKey: String,
+    availableMonths: List<String>,
     allBudgets: List<MonthlyBudget>,
     recurringBills: List<RecurringBill>,
     onDismiss: () -> Unit,
@@ -125,231 +140,281 @@ fun CopyMonthlyBudgetDialog(
         targetMonthKey: String,
         items: List<PlannedMonthlyBudgetItem>,
         overwriteExisting: Boolean
-    ) -> Unit,
-    onSwitchToMonth: (String) -> Unit
+    ) -> Unit
 ) {
     val tokens = LocalContraSurfaceTokens.current
-    val prevMonthKey = remember(targetMonthKey) { shiftMonthKey(targetMonthKey, -1) }
-    val nextMonthKey = remember(targetMonthKey) { shiftMonthKey(targetMonthKey, 1) }
-
     val monthlyBudgets = remember(allBudgets) {
         allBudgets.filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY }
     }
-    val targetExistingByCat = remember(monthlyBudgets, targetMonthKey) {
-        monthlyBudgets.filter { it.monthKey == targetMonthKey }.associateBy { it.categoryEnum }
-    }
-    val monthsWithBudgets = remember(monthlyBudgets, targetMonthKey) {
-        monthlyBudgets
-            .map { it.monthKey }
-            .filter { it != targetMonthKey }
+
+    val targetMonthOptions = remember(availableMonths, initialTargetMonthKey, currentMonthKey) {
+        val next1 = shiftMonthKey(currentMonthKey, 1)
+        val next2 = shiftMonthKey(currentMonthKey, 2)
+        val prev1 = shiftMonthKey(currentMonthKey, -1)
+        (availableMonths + listOf(prev1, currentMonthKey, initialTargetMonthKey, next1, next2))
             .distinct()
             .sortedDescending()
     }
-    val candidateSourceMonths = remember(prevMonthKey, monthsWithBudgets) {
-        buildList {
-            if (prevMonthKey in monthsWithBudgets) add(prevMonthKey)
-            addAll(monthsWithBudgets)
-            if (prevMonthKey !in monthsWithBudgets) add(prevMonthKey)
-        }.distinct()
-    }
-    val defaultSourceMonth = remember(prevMonthKey, monthsWithBudgets) {
+
+    // Smart accounting default:
+    //  - If initialTargetMonthKey is empty and an earlier month has budgets -> Copy From earlier -> To initialTargetMonthKey
+    //  - If initialTargetMonthKey already has budgets AND its previous month is empty -> Copy From initialTargetMonthKey -> To nextMonth!
+    val smartPair = remember(initialTargetMonthKey, monthlyBudgets) {
+        val prev = shiftMonthKey(initialTargetMonthKey, -1)
+        val next = shiftMonthKey(initialTargetMonthKey, 1)
+        val targetHasBudgets = monthlyBudgets.any { it.monthKey == initialTargetMonthKey }
+        val prevHasBudgets = monthlyBudgets.any { it.monthKey == prev }
+        val anyEarlierMonth = monthlyBudgets
+            .map { it.monthKey }
+            .distinct()
+            .sortedDescending()
+            .firstOrNull { it < initialTargetMonthKey }
         when {
-            prevMonthKey in monthsWithBudgets -> prevMonthKey
-            monthsWithBudgets.isNotEmpty() -> monthsWithBudgets.firstOrNull { it < targetMonthKey } ?: monthsWithBudgets.first()
-            else -> prevMonthKey
+            prevHasBudgets && !targetHasBudgets -> prev to initialTargetMonthKey
+            anyEarlierMonth != null && !targetHasBudgets -> anyEarlierMonth to initialTargetMonthKey
+            targetHasBudgets && !prevHasBudgets -> initialTargetMonthKey to next
+            prevHasBudgets -> prev to initialTargetMonthKey
+            else -> prev to initialTargetMonthKey
         }
     }
 
-    // Active recurring bills aggregated purely by BUDGETED amount (NEVER lastPaidMonthKey / lastActualPaidPaise!)
-    val recurringByCat = remember(recurringBills) {
+    var selectedTargetMonth by remember(initialTargetMonthKey) { mutableStateOf(smartPair.second) }
+    var selectedSourceMonth by remember(initialTargetMonthKey) { mutableStateOf(smartPair.first) }
+
+    val activeRecurringSeeds = remember(recurringBills) {
         recurringBills
             .filter { it.active && it.categoryEnum.budgetEligible && it.amountPaise > 0L }
-            .groupBy { it.categoryEnum }
-            .mapValues { (cat, bills) ->
-                val sum = bills.sumOf { it.amountPaise }
-                val firstDue = bills.firstOrNull { it.dueDayOfMonth in 1..31 }
+            .sortedBy { it.dueDayOfMonth }
+            .map { bill ->
+                val cleanTitle = bill.title.trim().take(80)
+                val key = budgetSeedItemKey(bill.categoryEnum, cleanTitle)
                 ReferenceBudgetSeed(
-                    category = cat,
-                    title = null,
-                    suggestedLimitPaise = sum,
+                    itemKey = key,
+                    category = bill.categoryEnum,
+                    title = cleanTitle.takeUnless { it.equals(bill.categoryEnum.displayName, ignoreCase = true) },
+                    displayTitle = cleanTitle.ifBlank { bill.categoryEnum.displayName },
+                    suggestedLimitPaise = bill.amountPaise, // BUDGETED amount only — NEVER lastActualPaidPaise!
                     defaultMandatory = true,
                     alertThresholdPct = 80,
-                    dueDayOfMonth = firstDue?.dueDayOfMonth,
-                    reminderEnabled = firstDue?.reminderEnabled ?: false,
-                    reminderDaysBefore = firstDue?.reminderDaysBefore ?: 2,
-                    sourceNote = "${bills.size} recurring bill(s) reference"
+                    dueDayOfMonth = bill.dueDayOfMonth.takeIf { it in 1..31 },
+                    reminderEnabled = bill.reminderEnabled,
+                    reminderDaysBefore = bill.reminderDaysBefore.coerceIn(0, 14),
+                    sourceNote = "${bill.frequencyEnum.displayName} bill • Resets to Unpaid"
                 )
             }
+            .distinctBy { it.itemKey }
     }
 
-    val defaultMode = remember(monthsWithBudgets, recurringByCat) {
+    val monthsWithBudgets = remember(monthlyBudgets, selectedTargetMonth) {
+        monthlyBudgets
+            .map { it.monthKey }
+            .filter { it != selectedTargetMonth }
+            .distinct()
+            .sortedDescending()
+    }
+
+    val prevOfTarget = remember(selectedTargetMonth) { shiftMonthKey(selectedTargetMonth, -1) }
+
+    val candidateSourceMonths = remember(prevOfTarget, monthsWithBudgets, selectedSourceMonth, selectedTargetMonth) {
+        buildList {
+            if (prevOfTarget != selectedTargetMonth && prevOfTarget in monthsWithBudgets) add(prevOfTarget)
+            addAll(monthsWithBudgets)
+            if (selectedSourceMonth != selectedTargetMonth && selectedSourceMonth !in this) add(selectedSourceMonth)
+            if (prevOfTarget != selectedTargetMonth && prevOfTarget !in this) add(prevOfTarget)
+        }.distinct()
+    }
+
+    val defaultMode = remember(monthsWithBudgets, activeRecurringSeeds) {
         when {
             monthsWithBudgets.isNotEmpty() -> BudgetReferenceSource.PREVIOUS_BUDGETS
-            recurringByCat.isNotEmpty() -> BudgetReferenceSource.RECURRING_REFERENCE
+            activeRecurringSeeds.isNotEmpty() -> BudgetReferenceSource.RECURRING_REFERENCE
             else -> BudgetReferenceSource.ALL_CATEGORIES
         }
     }
 
-    var selectedMode by remember(targetMonthKey) { mutableStateOf(defaultMode) }
-    var selectedSourceMonth by remember(targetMonthKey) { mutableStateOf(defaultSourceMonth) }
+    var selectedMode by remember(initialTargetMonthKey) { mutableStateOf(defaultMode) }
+    var includeRecurringBillsToo by remember { mutableStateOf(false) }
     var overwriteExisting by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val latestExistingBudgetByCat = remember(monthlyBudgets, targetMonthKey) {
-        monthlyBudgets
-            .filter { it.monthKey != targetMonthKey }
-            .sortedByDescending { it.monthKey }
-            .groupBy { it.categoryEnum }
-            .mapValues { (_, list) -> list.first() }
+    // Inline "+ Add Budget Item" inside the copy sheet
+    var showInlineAdd by remember { mutableStateOf(false) }
+    var newItemTitle by remember { mutableStateOf("") }
+    var newItemAmount by remember { mutableStateOf("") }
+    var newItemCategory by remember { mutableStateOf(LedgerCategory.UTILITIES) }
+    var newItemMandatory by remember { mutableStateOf(true) }
+    val customAddedSeeds = remember { mutableStateListOf<ReferenceBudgetSeed>() }
+
+    // Keep source month valid whenever target month changes
+    LaunchedEffect(selectedTargetMonth, monthsWithBudgets) {
+        if (selectedSourceMonth == selectedTargetMonth ||
+            (selectedSourceMonth !in monthsWithBudgets && monthsWithBudgets.isNotEmpty())
+        ) {
+            selectedSourceMonth = when {
+                prevOfTarget in monthsWithBudgets -> prevOfTarget
+                monthsWithBudgets.isNotEmpty() -> monthsWithBudgets.firstOrNull { it < selectedTargetMonth } ?: monthsWithBudgets.first()
+                else -> prevOfTarget
+            }
+        }
     }
 
-    // Build clean reference seeds (NEVER copies paid details!)
+    val targetExistingByKey = remember(monthlyBudgets, selectedTargetMonth) {
+        monthlyBudgets
+            .filter { it.monthKey == selectedTargetMonth }
+            .associateBy { budgetSeedItemKey(it.categoryEnum, it.title) }
+    }
+
+    // Build clean accounting line-item seeds (NEVER copies paid status or spent history!)
     val seeds: List<ReferenceBudgetSeed> = remember(
         selectedMode,
         selectedSourceMonth,
         monthlyBudgets,
-        recurringByCat,
-        latestExistingBudgetByCat
+        activeRecurringSeeds,
+        includeRecurringBillsToo,
+        customAddedSeeds.toList()
     ) {
         val allBudgetCategories = LedgerCategory.entries.filter { it.budgetEligible }
-        when (selectedMode) {
+        val baseSeeds = when (selectedMode) {
             BudgetReferenceSource.PREVIOUS_BUDGETS -> {
                 val fromMonth = monthlyBudgets
                     .filter { it.monthKey == selectedSourceMonth }
-                    .associateBy { it.categoryEnum }
-                if (fromMonth.isNotEmpty()) {
-                    val primary = fromMonth.values
-                        .sortedBy { it.displayTitle.lowercase(Locale.US) }
-                        .map { b ->
-                            ReferenceBudgetSeed(
-                                category = b.categoryEnum,
-                                title = b.title,
-                                suggestedLimitPaise = b.limitPaise,
-                                defaultMandatory = b.mandatory,
-                                alertThresholdPct = b.alertThresholdPct,
-                                dueDayOfMonth = b.dueDayOfMonth,
-                                reminderEnabled = b.reminderEnabled,
-                                reminderDaysBefore = b.reminderDaysBefore,
-                                sourceNote = "Budget from $selectedSourceMonth (₹0 spent)"
-                            )
-                        }
-                    // Also append remaining categories (unchecked by default) so user can add new items anytime
-                    val extras = allBudgetCategories
-                        .filter { it !in fromMonth }
-                        .map { cat ->
-                            val rec = recurringByCat[cat]
-                            ReferenceBudgetSeed(
-                                category = cat,
-                                title = null,
-                                suggestedLimitPaise = rec?.suggestedLimitPaise ?: 0L,
-                                defaultMandatory = false,
-                                alertThresholdPct = 80,
-                                dueDayOfMonth = rec?.dueDayOfMonth,
-                                reminderEnabled = rec?.reminderEnabled ?: false,
-                                reminderDaysBefore = rec?.reminderDaysBefore ?: 2,
-                                sourceNote = rec?.sourceNote ?: "Not in $selectedSourceMonth — enter amount to add"
-                            )
-                        }
-                    primary + extras
-                } else {
-                    // Even if selected source month had no saved budget amounts, still let user plan from all categories + recurring refs!
-                    allBudgetCategories.map { cat ->
-                        val fallbackBudget = latestExistingBudgetByCat[cat]
-                        val rec = recurringByCat[cat]
+                    .sortedWith(
+                        compareByDescending<MonthlyBudget> { it.mandatory }
+                            .thenBy { it.displayTitle.lowercase(Locale.US) }
+                    )
+                    .map { b ->
+                        val key = budgetSeedItemKey(b.categoryEnum, b.title)
                         ReferenceBudgetSeed(
+                            itemKey = key,
+                            category = b.categoryEnum,
+                            title = b.title,
+                            displayTitle = b.displayTitle,
+                            suggestedLimitPaise = b.limitPaise,
+                            defaultMandatory = b.mandatory,
+                            alertThresholdPct = b.alertThresholdPct,
+                            dueDayOfMonth = b.dueDayOfMonth,
+                            reminderEnabled = b.reminderEnabled,
+                            reminderDaysBefore = b.reminderDaysBefore,
+                            sourceNote = "From $selectedSourceMonth • Resets to Unpaid"
+                        )
+                    }
+                val fromKeys = fromMonth.map { it.itemKey }.toSet()
+                if (fromMonth.isNotEmpty()) {
+                    val extras = if (includeRecurringBillsToo) {
+                        activeRecurringSeeds.filter { it.itemKey !in fromKeys }
+                    } else {
+                        emptyList()
+                    }
+                    fromMonth + extras
+                } else if (activeRecurringSeeds.isNotEmpty()) {
+                    // Fallback gracefully to Recurring Bills if chosen month had no budgets
+                    activeRecurringSeeds
+                } else {
+                    allBudgetCategories.map { cat ->
+                        ReferenceBudgetSeed(
+                            itemKey = budgetSeedItemKey(cat, null),
                             category = cat,
-                            title = fallbackBudget?.title,
-                            suggestedLimitPaise = fallbackBudget?.limitPaise ?: rec?.suggestedLimitPaise ?: 0L,
-                            defaultMandatory = fallbackBudget?.mandatory ?: (rec != null),
-                            alertThresholdPct = fallbackBudget?.alertThresholdPct ?: 80,
-                            dueDayOfMonth = fallbackBudget?.dueDayOfMonth ?: rec?.dueDayOfMonth,
-                            reminderEnabled = fallbackBudget?.reminderEnabled ?: (rec?.reminderEnabled ?: false),
-                            reminderDaysBefore = fallbackBudget?.reminderDaysBefore ?: (rec?.reminderDaysBefore ?: 2),
-                            sourceNote = when {
-                                fallbackBudget != null -> "Ref from ${fallbackBudget.monthKey} budget"
-                                rec != null -> rec.sourceNote
-                                else -> "No prior budget — enter amount"
-                            }
+                            title = null,
+                            displayTitle = cat.displayName,
+                            suggestedLimitPaise = 0L,
+                            defaultMandatory = cat in setOf(
+                                LedgerCategory.GROCERIES,
+                                LedgerCategory.UTILITIES,
+                                LedgerCategory.EMIS,
+                                LedgerCategory.BROADBAND_MOBILE
+                            ),
+                            alertThresholdPct = 80,
+                            dueDayOfMonth = null,
+                            reminderEnabled = false,
+                            reminderDaysBefore = 2,
+                            sourceNote = "No budget in $selectedSourceMonth — enter amount"
                         )
                     }
                 }
             }
             BudgetReferenceSource.RECURRING_REFERENCE -> {
-                val primary = recurringByCat.values.sortedByDescending { it.suggestedLimitPaise }
-                val extras = allBudgetCategories
-                    .filter { it !in recurringByCat }
-                    .map { cat ->
-                        val fallbackBudget = latestExistingBudgetByCat[cat]
+                if (activeRecurringSeeds.isNotEmpty()) {
+                    activeRecurringSeeds
+                } else {
+                    allBudgetCategories.map { cat ->
                         ReferenceBudgetSeed(
+                            itemKey = budgetSeedItemKey(cat, null),
                             category = cat,
-                            title = fallbackBudget?.title,
-                            suggestedLimitPaise = fallbackBudget?.limitPaise ?: 0L,
-                            defaultMandatory = false,
-                            alertThresholdPct = fallbackBudget?.alertThresholdPct ?: 80,
-                            dueDayOfMonth = fallbackBudget?.dueDayOfMonth,
-                            reminderEnabled = fallbackBudget?.reminderEnabled ?: false,
-                            reminderDaysBefore = fallbackBudget?.reminderDaysBefore ?: 2,
-                            sourceNote = fallbackBudget?.let { "Ref from ${it.monthKey} budget" } ?: "Optional — enter amount"
+                            title = null,
+                            displayTitle = cat.displayName,
+                            suggestedLimitPaise = 0L,
+                            defaultMandatory = true,
+                            alertThresholdPct = 80,
+                            dueDayOfMonth = null,
+                            reminderEnabled = false,
+                            reminderDaysBefore = 2,
+                            sourceNote = "No recurring bills yet — enter amount"
                         )
                     }
-                primary + extras
+                }
             }
             BudgetReferenceSource.ALL_CATEGORIES -> {
+                val latestByCat = monthlyBudgets
+                    .filter { it.monthKey != selectedTargetMonth }
+                    .sortedByDescending { it.monthKey }
+                    .groupBy { it.categoryEnum }
+                    .mapValues { (_, list) -> list.first() }
                 allBudgetCategories.map { cat ->
-                    val fallbackBudget = latestExistingBudgetByCat[cat]
-                    val rec = recurringByCat[cat]
+                    val ref = latestByCat[cat]
                     ReferenceBudgetSeed(
+                        itemKey = budgetSeedItemKey(cat, null),
                         category = cat,
-                        title = fallbackBudget?.title,
-                        suggestedLimitPaise = fallbackBudget?.limitPaise ?: rec?.suggestedLimitPaise ?: 0L,
-                        defaultMandatory = fallbackBudget?.mandatory ?: (cat in setOf(
+                        title = null,
+                        displayTitle = cat.displayName,
+                        suggestedLimitPaise = ref?.limitPaise ?: 0L,
+                        defaultMandatory = ref?.mandatory ?: (cat in setOf(
                             LedgerCategory.GROCERIES,
                             LedgerCategory.UTILITIES,
                             LedgerCategory.EMIS,
                             LedgerCategory.BROADBAND_MOBILE
                         )),
-                        alertThresholdPct = fallbackBudget?.alertThresholdPct ?: 80,
-                        dueDayOfMonth = fallbackBudget?.dueDayOfMonth ?: rec?.dueDayOfMonth,
-                        reminderEnabled = fallbackBudget?.reminderEnabled ?: (rec?.reminderEnabled ?: false),
-                        reminderDaysBefore = fallbackBudget?.reminderDaysBefore ?: (rec?.reminderDaysBefore ?: 2),
-                        sourceNote = when {
-                            fallbackBudget != null -> "Ref from ${fallbackBudget.monthKey} budget"
-                            rec != null -> rec.sourceNote
-                            else -> "Enter budget amount"
-                        }
+                        alertThresholdPct = ref?.alertThresholdPct ?: 80,
+                        dueDayOfMonth = ref?.dueDayOfMonth,
+                        reminderEnabled = ref?.reminderEnabled ?: false,
+                        reminderDaysBefore = ref?.reminderDaysBefore ?: 2,
+                        sourceNote = ref?.let { "Ref from ${it.monthKey} • Resets to Unpaid" } ?: "Enter monthly budget"
                     )
                 }
             }
         }
+        val baseKeys = baseSeeds.map { it.itemKey }.toSet()
+        baseSeeds + customAddedSeeds.filter { it.itemKey !in baseKeys }
     }
 
-    val selectedMap = remember { mutableStateMapOf<LedgerCategory, Boolean>() }
-    val mandatoryMap = remember { mutableStateMapOf<LedgerCategory, Boolean>() }
-    val amountInputMap = remember { mutableStateMapOf<LedgerCategory, String>() }
+    val selectedMap = remember { mutableStateMapOf<String, Boolean>() }
+    val mandatoryMap = remember { mutableStateMapOf<String, Boolean>() }
+    val amountInputMap = remember { mutableStateMapOf<String, String>() }
 
-    LaunchedEffect(selectedMode, selectedSourceMonth, seeds, targetExistingByCat, overwriteExisting) {
+    LaunchedEffect(selectedMode, selectedSourceMonth, selectedTargetMonth, seeds, targetExistingByKey, overwriteExisting) {
         validationError = null
-        selectedMap.clear()
-        mandatoryMap.clear()
-        amountInputMap.clear()
+        val validKeys = seeds.map { it.itemKey }.toSet()
+        selectedMap.keys.toList().forEach { if (it !in validKeys) selectedMap.remove(it) }
+        mandatoryMap.keys.toList().forEach { if (it !in validKeys) mandatoryMap.remove(it) }
+        amountInputMap.keys.toList().forEach { if (it !in validKeys) amountInputMap.remove(it) }
+
         seeds.forEach { seed ->
-            val existsInTarget = seed.category in targetExistingByCat
+            val existsInTarget = seed.itemKey in targetExistingByKey
             val hasSuggested = seed.suggestedLimitPaise > 0L
-            selectedMap[seed.category] = hasSuggested && (!existsInTarget || overwriteExisting)
-            mandatoryMap[seed.category] = seed.defaultMandatory
-            amountInputMap[seed.category] = formatPaiseForInput(seed.suggestedLimitPaise)
+            selectedMap[seed.itemKey] = hasSuggested && (!existsInTarget || overwriteExisting)
+            mandatoryMap[seed.itemKey] = seed.defaultMandatory
+            amountInputMap[seed.itemKey] = formatPaiseForInput(seed.suggestedLimitPaise)
         }
     }
 
     val chosenItems: List<PlannedMonthlyBudgetItem> = seeds.mapNotNull { seed ->
-        if (selectedMap[seed.category] != true) return@mapNotNull null
-        val parsed = ContraPaiseEngine.parseInrToPaise(amountInputMap[seed.category].orEmpty()) ?: 0L
+        if (selectedMap[seed.itemKey] != true) return@mapNotNull null
+        val parsed = ContraPaiseEngine.parseInrToPaise(amountInputMap[seed.itemKey].orEmpty()) ?: 0L
         if (parsed <= 0L) return@mapNotNull null
         PlannedMonthlyBudgetItem(
             category = seed.category,
             title = seed.title,
             limitPaise = parsed,
-            mandatory = mandatoryMap[seed.category] ?: true,
+            mandatory = mandatoryMap[seed.itemKey] ?: true,
             alertThresholdPct = seed.alertThresholdPct,
             dueDayOfMonth = seed.dueDayOfMonth,
             reminderEnabled = seed.reminderEnabled,
@@ -357,11 +422,18 @@ fun CopyMonthlyBudgetDialog(
         )
     }
 
-    val selectedCount = seeds.count { selectedMap[it.category] == true }
+    val selectedCount = seeds.count { selectedMap[it.itemKey] == true }
     val mandatoryTotalPaise = chosenItems.filter { it.mandatory }.sumOf { it.limitPaise }
     val optionalTotalPaise = chosenItems.filter { !it.mandatory }.sumOf { it.limitPaise }
     val grandTotalPaise = mandatoryTotalPaise + optionalTotalPaise
-    val canPlanNextMonth = targetExistingByCat.isNotEmpty()
+    val existingOverlapCount = seeds.count { it.itemKey in targetExistingByKey }
+    val extraRecurringAvailable = remember(activeRecurringSeeds, monthlyBudgets, selectedSourceMonth) {
+        val existingSourceKeys = monthlyBudgets
+            .filter { it.monthKey == selectedSourceMonth }
+            .map { budgetSeedItemKey(it.categoryEnum, it.title) }
+            .toSet()
+        activeRecurringSeeds.count { it.itemKey !in existingSourceKeys }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -373,7 +445,7 @@ fun CopyMonthlyBudgetDialog(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .heightIn(max = 680.dp)
+                .heightIn(max = 710.dp)
                 .imePadding()
         ) {
             Column(
@@ -389,12 +461,12 @@ fun CopyMonthlyBudgetDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Plan Budget for $targetMonthKey",
+                            text = "Copy Budget Schedule",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Copies budget limits only (never paid/spent details). Adjust amounts & mark Mandatory.",
+                            text = "Copies every item as-is with Paid status reset to Unpaid (₹0). Add, adjust, or remove anytime.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -402,34 +474,86 @@ fun CopyMonthlyBudgetDialog(
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
 
-                // Reference Source Selector (use prior budgets, recurring bills reference, or all categories)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(BudgetReferenceSource.entries) { mode ->
-                        FilterChip(
-                            selected = selectedMode == mode,
-                            onClick = { selectedMode = mode },
-                            label = { Text(mode.label) },
-                            modifier = Modifier.testTag("budget_ref_mode_${mode.name.lowercase()}")
-                        )
+                // COPY TO (Target Month) Picker — always visible so user can copy into Current OR Next Month cleanly!
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Copy To Month (Target):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(targetMonthOptions, key = { "to_$it" }) { m ->
+                            val countInTarget = monthlyBudgets.count { it.monthKey == m }
+                            val label = buildString {
+                                append(m)
+                                if (m == currentMonthKey) append(" (Now)")
+                                if (countInTarget > 0) append(" • $countInTarget")
+                            }
+                            FilterChip(
+                                selected = selectedTargetMonth == m,
+                                onClick = { selectedTargetMonth = m },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("copy_budget_target_$m")
+                            )
+                        }
                     }
                 }
 
-                // Source Month Picker when in PREVIOUS_BUDGETS mode
-                if (selectedMode == BudgetReferenceSource.PREVIOUS_BUDGETS && candidateSourceMonths.isNotEmpty()) {
+                // COPY FROM (Source Type + Source Month)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Copy From:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(candidateSourceMonths, key = { it }) { m ->
-                            val count = monthlyBudgets.count { it.monthKey == m }
-                            val label = when {
-                                m == prevMonthKey && count > 0 -> "Last Month ($m • $count)"
-                                m == prevMonthKey -> "Last Month ($m)"
-                                count > 0 -> "$m ($count)"
-                                else -> m
+                        items(BudgetReferenceSource.entries) { mode ->
+                            val label = when (mode) {
+                                BudgetReferenceSource.RECURRING_REFERENCE ->
+                                    if (activeRecurringSeeds.isNotEmpty()) "${mode.label} (${activeRecurringSeeds.size})" else mode.label
+                                else -> mode.label
                             }
                             FilterChip(
-                                selected = selectedSourceMonth == m,
-                                onClick = { selectedSourceMonth = m },
+                                selected = selectedMode == mode,
+                                onClick = { selectedMode = mode },
                                 label = { Text(label) },
-                                modifier = Modifier.testTag("copy_budget_source_$m")
+                                modifier = Modifier.testTag("budget_ref_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    if (selectedMode == BudgetReferenceSource.PREVIOUS_BUDGETS && candidateSourceMonths.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(candidateSourceMonths, key = { "from_$it" }) { m ->
+                                val count = monthlyBudgets.count { it.monthKey == m }
+                                val label = when {
+                                    m == prevOfTarget && count > 0 -> "Last Month ($m • $count)"
+                                    m == prevOfTarget -> "Last Month ($m)"
+                                    count > 0 -> "$m ($count)"
+                                    else -> m
+                                }
+                                FilterChip(
+                                    selected = selectedSourceMonth == m,
+                                    onClick = { selectedSourceMonth = m },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("copy_budget_source_$m")
+                                )
+                            }
+                        }
+                        if (extraRecurringAvailable > 0) {
+                            FilterChip(
+                                selected = includeRecurringBillsToo,
+                                onClick = { includeRecurringBillsToo = !includeRecurringBillsToo },
+                                label = {
+                                    Text(
+                                        if (includeRecurringBillsToo) {
+                                            "Included +$extraRecurringAvailable Recurring Bills"
+                                        } else {
+                                            "+ Also include $extraRecurringAvailable Recurring Bills"
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.testTag("include_recurring_bills_chip")
                             )
                         }
                     }
@@ -463,7 +587,7 @@ fun CopyMonthlyBudgetDialog(
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Planned Total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("To Copy (${chosenItems.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             Text(
                                 text = ContraPaiseEngine.formatInr(grandTotalPaise),
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
@@ -473,8 +597,8 @@ fun CopyMonthlyBudgetDialog(
                     }
                 }
 
-                // Overwrite toggle if target month already has budgets
-                if (targetExistingByCat.isNotEmpty()) {
+                // Replace/Update toggle whenever target month already has matching items
+                if (existingOverlapCount > 0) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -489,12 +613,16 @@ fun CopyMonthlyBudgetDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Update existing $targetMonthKey budgets",
+                                    text = "Update $existingOverlapCount matching item(s) in $selectedTargetMonth",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (overwriteExisting) "Will update limits & mandatory flags" else "Existing categories skipped safely",
+                                    text = if (overwriteExisting) {
+                                        "Will update budgeted limits & mandatory flags"
+                                    } else {
+                                        "Turn ON to update existing items, or pick another Target Month above"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -508,23 +636,131 @@ fun CopyMonthlyBudgetDialog(
                     }
                 }
 
+                // Inline Quick-Add new budget line item right inside the Copy sheet
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Budget Items (${seeds.size}) — Uncheck to exclude",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = { showInlineAdd = !showInlineAdd },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("copy_dialog_toggle_inline_add")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text(if (showInlineAdd) "Hide" else "Add Item")
+                    }
+                }
+
+                if (showInlineAdd) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = newItemTitle,
+                                    onValueChange = { newItemTitle = it },
+                                    label = { Text("Item Name (e.g. Rent)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1.3f)
+                                )
+                                OutlinedTextField(
+                                    value = newItemAmount,
+                                    onValueChange = { newItemAmount = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                    label = { Text("Amount") },
+                                    prefix = { Text("₹") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(LedgerCategory.entries.filter { it.budgetEligible }) { cat ->
+                                    FilterChip(
+                                        selected = newItemCategory == cat,
+                                        onClick = { newItemCategory = cat },
+                                        label = { Text(cat.displayName) }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = newItemMandatory,
+                                    onClick = { newItemMandatory = !newItemMandatory },
+                                    label = { Text(if (newItemMandatory) "Mandatory" else "Optional") }
+                                )
+                                Button(
+                                    onClick = {
+                                        val paise = ContraPaiseEngine.parseInrToPaise(newItemAmount) ?: 0L
+                                        val cleanName = newItemTitle.trim().take(80)
+                                        if (paise <= 0L) {
+                                            validationError = "Enter a valid ₹ amount for the new item."
+                                        } else {
+                                            val key = budgetSeedItemKey(newItemCategory, cleanName.ifBlank { null })
+                                            val display = cleanName.ifBlank { newItemCategory.displayName }
+                                            val newSeed = ReferenceBudgetSeed(
+                                                itemKey = key,
+                                                category = newItemCategory,
+                                                title = cleanName.takeIf { it.isNotBlank() && !it.equals(newItemCategory.displayName, ignoreCase = true) },
+                                                displayTitle = display,
+                                                suggestedLimitPaise = paise,
+                                                defaultMandatory = newItemMandatory,
+                                                alertThresholdPct = 80,
+                                                dueDayOfMonth = null,
+                                                reminderEnabled = false,
+                                                reminderDaysBefore = 2,
+                                                sourceNote = "Added for $selectedTargetMonth • Unpaid"
+                                            )
+                                            customAddedSeeds.removeAll { it.itemKey == key }
+                                            customAddedSeeds.add(0, newSeed)
+                                            selectedMap[key] = true
+                                            mandatoryMap[key] = newItemMandatory
+                                            amountInputMap[key] = formatPaiseForInput(paise)
+                                            newItemTitle = ""
+                                            newItemAmount = ""
+                                            showInlineAdd = false
+                                            validationError = null
+                                        }
+                                    }
+                                ) { Text("Add to List") }
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider()
 
-                // Editable Checklist: Include + Mandatory/Optional + Inline Editable Amount (-500 / ₹ input / +500)
+                // Editable Line-Item Checklist: Include + Mandatory/Optional + Inline Editable Amount (-500 / ₹ / +500)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(min = 120.dp, max = 310.dp),
+                        .heightIn(min = 120.dp, max = 280.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    items(seeds, key = { it.category.name }) { seed ->
-                        val exists = targetExistingByCat[seed.category]
+                    items(seeds, key = { it.itemKey }) { seed ->
+                        val exists = targetExistingByKey[seed.itemKey]
                         val editable = exists == null || overwriteExisting
-                        val checked = selectedMap[seed.category] == true
-                        val isMandatory = mandatoryMap[seed.category] ?: true
-                        val amtText = amountInputMap[seed.category].orEmpty()
+                        val checked = selectedMap[seed.itemKey] == true
+                        val isMandatory = mandatoryMap[seed.itemKey] ?: true
+                        val amtText = amountInputMap[seed.itemKey].orEmpty()
 
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -549,25 +785,28 @@ fun CopyMonthlyBudgetDialog(
                                         checked = checked,
                                         enabled = editable,
                                         onCheckedChange = { nowChecked ->
-                                            selectedMap[seed.category] = nowChecked
+                                            selectedMap[seed.itemKey] = nowChecked
                                             if (nowChecked && amtText.isBlank()) {
-                                                amountInputMap[seed.category] = "1000"
+                                                amountInputMap[seed.itemKey] = "1000"
                                             }
                                             validationError = null
                                         },
-                                        modifier = Modifier.testTag("plan_budget_check_${seed.category.name.lowercase()}")
+                                        modifier = Modifier.testTag("plan_budget_check_${seed.itemKey}")
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = seed.title?.takeIf { it.isNotBlank() } ?: seed.category.displayName,
+                                            text = seed.displayTitle,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold
                                         )
+                                        val catPrefix = if (!seed.title.isNullOrBlank()) "${seed.category.displayName} • " else ""
                                         Text(
                                             text = when {
-                                                exists != null && !overwriteExisting -> "Already in $targetMonthKey (${ContraPaiseEngine.formatInr(exists.limitPaise)})"
-                                                exists != null -> "Will update from ${ContraPaiseEngine.formatInr(exists.limitPaise)}"
-                                                else -> seed.sourceNote
+                                                exists != null && !overwriteExisting ->
+                                                    "${catPrefix}Already in $selectedTargetMonth (${ContraPaiseEngine.formatInr(exists.limitPaise)})"
+                                                exists != null ->
+                                                    "${catPrefix}Will update from ${ContraPaiseEngine.formatInr(exists.limitPaise)}"
+                                                else -> "$catPrefix${seed.sourceNote}"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (exists == null) tokens.receivableAccent else MaterialTheme.colorScheme.onSurfaceVariant
@@ -576,14 +815,14 @@ fun CopyMonthlyBudgetDialog(
                                     FilterChip(
                                         selected = isMandatory,
                                         enabled = editable,
-                                        onClick = { mandatoryMap[seed.category] = !isMandatory },
+                                        onClick = { mandatoryMap[seed.itemKey] = !isMandatory },
                                         label = {
                                             Text(
                                                 text = if (isMandatory) "Mandatory" else "Optional",
                                                 style = MaterialTheme.typography.labelSmall
                                             )
                                         },
-                                        modifier = Modifier.testTag("plan_budget_mandatory_${seed.category.name.lowercase()}")
+                                        modifier = Modifier.testTag("plan_budget_mandatory_${seed.itemKey}")
                                     )
                                 }
 
@@ -599,21 +838,21 @@ fun CopyMonthlyBudgetDialog(
                                             onClick = {
                                                 val curr = ContraPaiseEngine.parseInrToPaise(amtText) ?: 0L
                                                 val next = (curr - 50_000L).coerceAtLeast(10_000L)
-                                                amountInputMap[seed.category] = formatPaiseForInput(next)
-                                                selectedMap[seed.category] = true
+                                                amountInputMap[seed.itemKey] = formatPaiseForInput(next)
+                                                selectedMap[seed.itemKey] = true
                                                 validationError = null
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
-                                            Icon(Icons.Default.Remove, contentDescription = "Decrease ${seed.category.displayName} budget")
+                                            Icon(Icons.Default.Remove, contentDescription = "Decrease ${seed.displayTitle} budget")
                                         }
                                         OutlinedTextField(
                                             value = amtText,
                                             onValueChange = { raw ->
                                                 val cleaned = raw.filter { it.isDigit() || it == '.' }
-                                                amountInputMap[seed.category] = cleaned
+                                                amountInputMap[seed.itemKey] = cleaned
                                                 val p = ContraPaiseEngine.parseInrToPaise(cleaned) ?: 0L
-                                                if (p > 0L) selectedMap[seed.category] = true
+                                                if (p > 0L) selectedMap[seed.itemKey] = true
                                                 validationError = null
                                             },
                                             prefix = { Text("₹") },
@@ -622,19 +861,19 @@ fun CopyMonthlyBudgetDialog(
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .testTag("plan_budget_amount_${seed.category.name.lowercase()}")
+                                                .testTag("plan_budget_amount_${seed.itemKey}")
                                         )
                                         IconButton(
                                             onClick = {
                                                 val curr = ContraPaiseEngine.parseInrToPaise(amtText) ?: 0L
                                                 val next = curr + 50_000L
-                                                amountInputMap[seed.category] = formatPaiseForInput(next)
-                                                selectedMap[seed.category] = true
+                                                amountInputMap[seed.itemKey] = formatPaiseForInput(next)
+                                                selectedMap[seed.itemKey] = true
                                                 validationError = null
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
-                                            Icon(Icons.Default.Add, contentDescription = "Increase ${seed.category.displayName} budget")
+                                            Icon(Icons.Default.Add, contentDescription = "Increase ${seed.displayTitle} budget")
                                         }
                                     }
                                 }
@@ -651,17 +890,6 @@ fun CopyMonthlyBudgetDialog(
                     )
                 }
 
-                if (canPlanNextMonth) {
-                    TextButton(
-                        onClick = { onSwitchToMonth(nextMonthKey) },
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .testTag("switch_to_next_month_plan_button")
-                    ) {
-                        Text("Switch to Plan Next Month ($nextMonthKey) →")
-                    }
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -675,22 +903,26 @@ fun CopyMonthlyBudgetDialog(
                     Button(
                         onClick = {
                             if (selectedCount == 0) {
-                                validationError = "Select at least one expense category to budget."
+                                validationError = if (existingOverlapCount > 0 && !overwriteExisting) {
+                                    "Pick another Target Month above or turn on Update existing items."
+                                } else {
+                                    "Select at least one budget item to copy."
+                                }
                             } else if (chosenItems.size < selectedCount) {
-                                validationError = "Enter a valid positive ₹ amount for every checked category."
+                                validationError = "Enter a valid positive ₹ amount for every checked item."
                             } else {
-                                onSavePlannedBudgets(targetMonthKey, chosenItems, overwriteExisting)
+                                onSavePlannedBudgets(selectedTargetMonth, chosenItems, overwriteExisting)
                             }
                         },
                         enabled = selectedCount > 0,
                         modifier = Modifier
-                            .weight(1.6f)
+                            .weight(1.7f)
                             .height(48.dp)
                             .testTag("confirm_copy_last_month_budget_button")
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save ${chosenItems.size} Budget(s)")
+                        Text("Copy ${chosenItems.size} to $selectedTargetMonth")
                     }
                 }
             }

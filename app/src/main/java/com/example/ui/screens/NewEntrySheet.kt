@@ -152,8 +152,13 @@ fun NewEntrySheet(
             }
         )
     }
-    var title by remember(existingEntry?.id, prefilledDraft) {
-        mutableStateOf(existingEntry?.title ?: prefilledDraft?.title ?: "")
+    var title by remember(existingEntry?.id, prefilledDraft, preselectedBudget?.id) {
+        mutableStateOf(
+            existingEntry?.title
+                ?: prefilledDraft?.title
+                ?: preselectedBudget?.title?.takeIf { it.isNotBlank() }
+                ?: ""
+        )
     }
     var entryType by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(
@@ -204,8 +209,35 @@ fun NewEntrySheet(
     var note by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(existingEntry?.note ?: prefilledDraft?.note ?: "")
     }
-    var entryDateMillis by remember(existingEntry?.id, prefilledDraft) {
-        mutableLongStateOf(existingEntry?.entryDateMillis ?: System.currentTimeMillis())
+    var entryDateMillis by remember(existingEntry?.id, prefilledDraft, preselectedBudget?.id) {
+        val defaultMillis = when {
+            existingEntry != null -> existingEntry.entryDateMillis
+            preselectedBudget != null &&
+                preselectedBudget.budgetPeriodEnum == com.example.data.BudgetPeriod.MONTHLY &&
+                preselectedBudget.monthKey.isNotBlank() -> {
+                val nowMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+                if (preselectedBudget.monthKey == nowMonth) {
+                    System.currentTimeMillis()
+                } else {
+                    val parsed = runCatching {
+                        SimpleDateFormat("yyyy-MM", Locale.US).parse(preselectedBudget.monthKey)
+                    }.getOrNull()
+                    if (parsed != null) {
+                        Calendar.getInstance().apply {
+                            time = parsed
+                            val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+                            set(Calendar.DAY_OF_MONTH, (preselectedBudget.dueDayOfMonth ?: 1).coerceIn(1, maxDay))
+                            set(Calendar.HOUR_OF_DAY, 12)
+                            set(Calendar.MINUTE, 0)
+                        }.timeInMillis
+                    } else {
+                        System.currentTimeMillis()
+                    }
+                }
+            }
+            else -> System.currentTimeMillis()
+        }
+        mutableLongStateOf(defaultMillis)
     }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
