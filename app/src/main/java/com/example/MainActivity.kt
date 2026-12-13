@@ -1,10 +1,13 @@
 package com.example
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -144,6 +147,63 @@ private fun ContraPayRoot() {
     var authSessionNonce by remember { mutableIntStateOf(0) }
     var inStandaloneAdminPortal by remember { mutableStateOf(false) }
     var forceOnboardingForSession by remember { mutableStateOf(false) }
+
+    // Register template file-picker and save launchers UNCONDITIONALLY at the root
+    // so Android ActivityResultRegistry ALWAYS delivers returned URIs even after Activity recreation.
+    var pendingPickedTemplateUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingSaveXlsxTemplateUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingSaveCsvTemplateUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingTemplateLauncherError by remember { mutableStateOf<String?>(null) }
+
+    val rootOpenDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingPickedTemplateUri = uri
+    }
+    val rootGetContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) pendingPickedTemplateUri = uri
+    }
+    val rootSaveXlsxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) pendingSaveXlsxTemplateUri = uri
+    }
+    val rootSaveCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) pendingSaveCsvTemplateUri = uri
+    }
+
+    val launchPickTemplateFile: () -> Unit = {
+        try {
+            rootOpenDocLauncher.launch(arrayOf("*/*"))
+        } catch (_: Exception) {
+            try {
+                rootGetContentLauncher.launch("*/*")
+            } catch (_: Exception) {
+                pendingTemplateLauncherError = "No file picker found on device. Use Notepad Paste or Quick Starter List instead."
+            }
+        }
+    }
+    val launchSaveXlsxTemplate: () -> Unit = {
+        try {
+            rootSaveXlsxLauncher.launch("ContraPay_Recurring_Import_Template.xlsx")
+        } catch (_: Exception) {
+            com.example.data.StatementExporter.exportRecurringTemplateXlsxAndShare(context)
+                .onFailure {
+                    pendingTemplateLauncherError = it.localizedMessage ?: "Could not save Excel template"
+                }
+        }
+    }
+    val launchSaveCsvTemplate: () -> Unit = {
+        try {
+            rootSaveCsvLauncher.launch("ContraPay_Recurring_Template.csv")
+        } catch (_: Exception) {
+            pendingTemplateLauncherError = "Could not open save picker — tap Quick Starter List or Notepad Paste."
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -304,6 +364,17 @@ private fun ContraPayRoot() {
                         userDisplayName = signedInUser.displayName ?: "ContraPay User",
                         userEmail = signedInUser.email,
                         authSessionNonce = authSessionNonce,
+                        pendingPickedTemplateUri = pendingPickedTemplateUri,
+                        onConsumePickedTemplateUri = { pendingPickedTemplateUri = null },
+                        pendingSaveXlsxTemplateUri = pendingSaveXlsxTemplateUri,
+                        onConsumeSaveXlsxTemplateUri = { pendingSaveXlsxTemplateUri = null },
+                        pendingSaveCsvTemplateUri = pendingSaveCsvTemplateUri,
+                        onConsumeSaveCsvTemplateUri = { pendingSaveCsvTemplateUri = null },
+                        pendingTemplateLauncherError = pendingTemplateLauncherError,
+                        onConsumeTemplateLauncherError = { pendingTemplateLauncherError = null },
+                        onRequestPickTemplateFile = launchPickTemplateFile,
+                        onRequestSaveExcelTemplate = launchSaveXlsxTemplate,
+                        onRequestSaveCsvTemplate = launchSaveCsvTemplate,
                         onRequestSignOut = performSafeSignOut
                     )
                 }
@@ -318,6 +389,17 @@ private fun AuthenticatedContraPayShell(
     userDisplayName: String,
     userEmail: String?,
     authSessionNonce: Int,
+    pendingPickedTemplateUri: Uri?,
+    onConsumePickedTemplateUri: () -> Unit,
+    pendingSaveXlsxTemplateUri: Uri?,
+    onConsumeSaveXlsxTemplateUri: () -> Unit,
+    pendingSaveCsvTemplateUri: Uri?,
+    onConsumeSaveCsvTemplateUri: () -> Unit,
+    pendingTemplateLauncherError: String?,
+    onConsumeTemplateLauncherError: () -> Unit,
+    onRequestPickTemplateFile: () -> Unit,
+    onRequestSaveExcelTemplate: () -> Unit,
+    onRequestSaveCsvTemplate: () -> Unit,
     onRequestSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -346,6 +428,7 @@ private fun AuthenticatedContraPayShell(
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
     val selectedGroupExpenses by viewModel.selectedGroupExpenses.collectAsStateWithLifecycle()
     val feedbackHistory by viewModel.feedbackHistory.collectAsStateWithLifecycle()
+    val templateImportState by viewModel.templateImportState.collectAsStateWithLifecycle()
 
     // Ensure a fresh sign-in session never remains stuck on a stale error from a prior session
     LaunchedEffect(currentUserId, authSessionNonce) {
@@ -364,6 +447,39 @@ private fun AuthenticatedContraPayShell(
     }
 
     var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var showImportTemplateDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(pendingPickedTemplateUri) {
+        val uri = pendingPickedTemplateUri
+        if (uri != null) {
+            selectedTab = 2
+            showImportTemplateDialog = true
+            viewModel.loadRecurringTemplateFromUri(context, uri)
+            onConsumePickedTemplateUri()
+        }
+    }
+    LaunchedEffect(pendingSaveXlsxTemplateUri) {
+        val uri = pendingSaveXlsxTemplateUri
+        if (uri != null) {
+            viewModel.saveExcelTemplateToUri(context, uri)
+            onConsumeSaveXlsxTemplateUri()
+        }
+    }
+    LaunchedEffect(pendingSaveCsvTemplateUri) {
+        val uri = pendingSaveCsvTemplateUri
+        if (uri != null) {
+            viewModel.saveCsvTemplateToUri(context, uri)
+            onConsumeSaveCsvTemplateUri()
+        }
+    }
+    LaunchedEffect(pendingTemplateLauncherError) {
+        val err = pendingTemplateLauncherError
+        if (err != null) {
+            viewModel.setTemplateImportError(err)
+            onConsumeTemplateLauncherError()
+        }
+    }
+
     var activeSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
     var showNewEntrySheet by remember { mutableStateOf(false) }
     var showAppInviteDialog by remember { mutableStateOf(false) }
@@ -808,6 +924,15 @@ private fun AuthenticatedContraPayShell(
                                     },
                                     onImportBills = { rows, wallet ->
                                         viewModel.importRecurringBills(rows, wallet)
+                                    },
+                                    showImportDialog = showImportTemplateDialog,
+                                    onShowImportDialogChange = { show -> showImportTemplateDialog = show },
+                                    templateImportState = templateImportState,
+                                    onRequestPickTemplateFile = onRequestPickTemplateFile,
+                                    onRequestSaveExcelTemplate = onRequestSaveExcelTemplate,
+                                    onRequestSaveCsvTemplate = onRequestSaveCsvTemplate,
+                                    onParseTemplateText = { raw, label ->
+                                        viewModel.loadRecurringTemplateFromText(raw, label)
                                     },
                                     onDeleteBill = { viewModel.deleteBill(it) },
                                     onOpenCharts = { activeSubScreen = ProfileSubScreen.ANALYTICS_CHARTS },

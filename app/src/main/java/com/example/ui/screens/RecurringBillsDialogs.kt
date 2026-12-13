@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,7 +42,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,7 +53,6 @@ import com.example.domain.ContraPaiseEngine
 import com.example.domain.ParsedRecurringBillRow
 import com.example.domain.RecurringBillImporter
 import com.example.ui.theme.LocalContraSurfaceTokens
-import kotlinx.coroutines.launch
 
 /**
  * Dialog shown when tapping "Mark Paid" on a recurring bill so the user can enter the
@@ -326,44 +323,35 @@ private fun normBillKey(title: String, frequency: BillFrequency): String =
 fun ImportRecurringBillsDialog(
     wallets: List<AccountWallet>,
     existingBills: List<RecurringBill>,
+    importState: com.example.viewmodel.TemplateImportUiState,
+    onRequestPickFile: () -> Unit,
+    onRequestSaveExcelTemplate: () -> Unit,
+    onRequestSaveCsvTemplate: () -> Unit,
+    onParseText: (rawText: String, sourceLabel: String) -> Unit,
     onDismiss: () -> Unit,
     onImportSelected: (List<ParsedRecurringBillRow>, AccountWallet) -> Unit,
     onDownloadExcelTemplate: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val tokens = LocalContraSurfaceTokens.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) } // 0 = File, 1 = Notepad Paste
     var notepadText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var selectedWalletId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(wallets.first().id) }
     val selectedWallet = remember(selectedWalletId, wallets) {
         wallets.firstOrNull { it.id == selectedWalletId } ?: wallets.first()
     }
-    var statusText by remember { mutableStateOf<String?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var isLoadingFile by remember { mutableStateOf(false) }
 
     val existingByKey = remember(existingBills) {
         existingBills.associateBy { normBillKey(it.title, it.frequencyEnum) }
     }
 
-    val parsedRows = remember { mutableStateListOf<ParsedRecurringBillRow>() }
-    val matchStatuses = remember { mutableStateListOf<ImportMatchStatus>() }
-    val selectedFlags = remember { mutableStateListOf<Boolean>() }
-
-    fun loadParsedRows(rows: List<ParsedRecurringBillRow>, sourceLabel: String) {
-        parsedRows.clear()
-        matchStatuses.clear()
-        selectedFlags.clear()
+    val parsedRows = importState.rows
+    val matchStatuses = remember(parsedRows, existingByKey) {
         val seenInFile = mutableSetOf<String>()
-        var newCnt = 0
-        var updCnt = 0
-        var dupCnt = 0
-        rows.forEach { row ->
+        parsedRows.map { row ->
             val key = normBillKey(row.title, row.frequency)
             val existing = existingByKey[key]
-            val match = when {
+            when {
                 !seenInFile.add(key) -> ImportMatchStatus.DUPLICATE_SAME
                 existing == null -> ImportMatchStatus.NEW
                 existing.amountPaise == row.budgetPaise &&
@@ -372,110 +360,39 @@ fun ImportRecurringBillsDialog(
                     (existing.payeeUpiId ?: "") == (row.payeeUpiId ?: "") -> ImportMatchStatus.DUPLICATE_SAME
                 else -> ImportMatchStatus.UPDATE
             }
-            when (match) {
-                ImportMatchStatus.NEW -> newCnt++
-                ImportMatchStatus.UPDATE -> updCnt++
-                ImportMatchStatus.DUPLICATE_SAME -> dupCnt++
-            }
-            parsedRows.add(row)
-            matchStatuses.add(match)
-            // Exact duplicates are unchecked by default so reloading never creates duplicates
-            selectedFlags.add(match != ImportMatchStatus.DUPLICATE_SAME)
         }
-        errorText = null
-        statusText = if (newCnt == 0 && updCnt == 0 && dupCnt > 0) {
-            "$sourceLabel: ${rows.size} row(s) found — all $dupCnt already exist with identical values. Edit an amount or add new rows to import."
+    }
+
+    val selectedFlags = remember { mutableStateListOf<Boolean>() }
+    androidx.compose.runtime.LaunchedEffect(importState.revision, matchStatuses) {
+        selectedFlags.clear()
+        matchStatuses.forEach { status ->
+            selectedFlags.add(status != ImportMatchStatus.DUPLICATE_SAME)
+        }
+    }
+
+    val newCnt = matchStatuses.count { it == ImportMatchStatus.NEW }
+    val updCnt = matchStatuses.count { it == ImportMatchStatus.UPDATE }
+    val dupCnt = matchStatuses.count { it == ImportMatchStatus.DUPLICATE_SAME }
+
+    val computedStatusText = importState.statusText ?: if (parsedRows.isNotEmpty()) {
+        val label = importState.sourceLabel ?: "Template loaded"
+        if (newCnt == 0 && updCnt == 0 && dupCnt > 0) {
+            "$label: ${parsedRows.size} row(s) found — all $dupCnt already exist with identical values. Edit an amount or add new rows to import."
         } else {
-            "$sourceLabel: ${rows.size} row(s) found • $newCnt new, $updCnt updates, $dupCnt duplicates skipped"
+            "$label: ${parsedRows.size} row(s) found • $newCnt new, $updCnt updates, $dupCnt duplicates skipped"
         }
-    }
-
-    fun handlePickedUri(uri: android.net.Uri?) {
-        if (uri == null) return
-        isLoadingFile = true
-        errorText = null
-        statusText = "Reading selected file..."
-        scope.launch {
-            val fileName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.query(
-                        uri,
-                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                        null,
-                        null,
-                        null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }
-                }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Template File"
-            }
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                RecurringBillImporter.parseFromUri(context, uri)
-            }
-            isLoadingFile = false
-            result
-                .onSuccess { rows -> loadParsedRows(rows, "Loaded $fileName") }
-                .onFailure { err ->
-                    statusText = null
-                    errorText = "Could not load $fileName: ${err.localizedMessage ?: "Unsupported format"}"
-                }
-        }
-    }
-
-    val openDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> handlePickedUri(uri) }
-
-    val getContentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri -> handlePickedUri(uri) }
-
-    val saveXlsxTemplateLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.example.data.StatementExporter.writeRecurringTemplateToUri(context, uri)
-            }
-            result
-                .onSuccess {
-                    errorText = null
-                    statusText = "Excel template saved! Edit in Excel/Sheets, then tap Upload Template File."
-                    onShowMessage("Excel template saved to device")
-                }
-                .onFailure { err ->
-                    errorText = err.localizedMessage ?: "Could not save Excel template"
-                }
-        }
-    }
-
-    val saveCsvTemplateLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.example.data.StatementExporter.writeRecurringTemplateCsvToUri(context, uri)
-            }
-            result
-                .onSuccess {
-                    errorText = null
-                    statusText = "CSV template saved! Edit in any text/sheet app, then tap Upload Template File."
-                    onShowMessage("CSV template saved to device")
-                }
-                .onFailure { err ->
-                    errorText = err.localizedMessage ?: "Could not save CSV template"
-                }
-        }
-    }
+    } else null
 
     val chosen = parsedRows.filterIndexed { idx, _ -> selectedFlags.getOrElse(idx) { false } }
     val actionableCount = matchStatuses.count { it != ImportMatchStatus.DUPLICATE_SAME }
 
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
@@ -483,13 +400,15 @@ fun ImportRecurringBillsDialog(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 680.dp)
+                .imePadding()
+                .padding(vertical = 16.dp)
+                .heightIn(max = 640.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Header
                 Row(
@@ -532,20 +451,10 @@ fun ImportRecurringBillsDialog(
                 }
 
                 if (mode == 0) {
-                    // Primary Upload CTA
+                    // Primary Upload CTA (launched via root-level ActivityResultLauncher so it NEVER drops results)
                     Button(
-                        onClick = {
-                            try {
-                                openDocLauncher.launch(arrayOf("*/*"))
-                            } catch (_: Exception) {
-                                try {
-                                    getContentLauncher.launch("*/*")
-                                } catch (_: Exception) {
-                                    errorText = "No file picker found on device. Use Notepad Paste or Quick Starter List instead."
-                                }
-                            }
-                        },
-                        enabled = !isLoadingFile,
+                        onClick = onRequestPickFile,
+                        enabled = !importState.isLoading,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -553,22 +462,15 @@ fun ImportRecurringBillsDialog(
                     ) {
                         Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (isLoadingFile) "Reading File..." else "Upload Template File (.xlsx / .csv / .txt)")
+                        Text(if (importState.isLoading) "Reading File..." else "Upload Template File (.xlsx / .csv / .txt)")
                     }
 
                     // Template Download / Quick Load Row
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item(key = "save_xlsx") {
                             OutlinedButton(
-                                onClick = {
-                                    try {
-                                        saveXlsxTemplateLauncher.launch("ContraPay_Recurring_Import_Template.xlsx")
-                                    } catch (_: Exception) {
-                                        onDownloadExcelTemplate()
-                                        onShowMessage("Sample Excel template ready to share or save")
-                                    }
-                                },
-                                enabled = !isLoadingFile,
+                                onClick = onRequestSaveExcelTemplate,
+                                enabled = !importState.isLoading,
                                 modifier = Modifier.testTag("download_recurring_template_button")
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -578,14 +480,8 @@ fun ImportRecurringBillsDialog(
                         }
                         item(key = "save_csv") {
                             OutlinedButton(
-                                onClick = {
-                                    try {
-                                        saveCsvTemplateLauncher.launch("ContraPay_Recurring_Template.csv")
-                                    } catch (_: Exception) {
-                                        errorText = "Could not open save picker — tap Quick Starter List or Notepad Paste."
-                                    }
-                                },
-                                enabled = !isLoadingFile,
+                                onClick = onRequestSaveCsvTemplate,
+                                enabled = !importState.isLoading,
                                 modifier = Modifier.testTag("download_recurring_csv_template_button")
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -596,10 +492,10 @@ fun ImportRecurringBillsDialog(
                         item(key = "quick_starter") {
                             FilledTonalButton(
                                 onClick = {
-                                    val rows = RecurringBillImporter.parsePlainTextOrCsv(
-                                        RecurringBillImporter.sampleNotepadTemplate()
+                                    onParseText(
+                                        RecurringBillImporter.sampleNotepadTemplate(),
+                                        "Starter template loaded"
                                     )
-                                    loadParsedRows(rows, "Starter template loaded")
                                 },
                                 modifier = Modifier.testTag("load_builtin_template_preview_button")
                             ) {
@@ -625,7 +521,7 @@ fun ImportRecurringBillsDialog(
                         label = { Text("Paste Excel / CSV / Notepad lines") },
                         placeholder = { Text("Milk Delivery, 420, Weekly, Sun, Groceries") },
                         minLines = 3,
-                        maxLines = 5,
+                        maxLines = 4,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("notepad_paste_input")
@@ -635,14 +531,7 @@ fun ImportRecurringBillsDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = {
-                                val rows = RecurringBillImporter.parsePlainTextOrCsv(notepadText)
-                                if (rows.isEmpty()) {
-                                    errorText = "No valid rows found. Example: Milk, 420, Weekly, Sun, Groceries"
-                                } else {
-                                    loadParsedRows(rows, "Notepad parsed")
-                                }
-                            },
+                            onClick = { onParseText(notepadText, "Notepad parsed") },
                             modifier = Modifier.weight(1f).testTag("parse_notepad_button")
                         ) {
                             Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -660,7 +549,7 @@ fun ImportRecurringBillsDialog(
                     }
                 }
 
-                if (isLoadingFile) {
+                if (importState.isLoading) {
                     androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
@@ -687,14 +576,14 @@ fun ImportRecurringBillsDialog(
                     }
                 }
 
-                if (errorText != null) {
+                if (importState.errorText != null) {
                     Surface(
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = errorText!!,
+                            text = importState.errorText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(10.dp)
@@ -702,14 +591,14 @@ fun ImportRecurringBillsDialog(
                     }
                 }
 
-                if (statusText != null) {
+                if (computedStatusText != null) {
                     Surface(
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = statusText!!,
+                            text = computedStatusText,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(10.dp)
@@ -750,7 +639,7 @@ fun ImportRecurringBillsDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 120.dp, max = 260.dp),
+                            .heightIn(min = 72.dp, max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         itemsIndexed(parsedRows) { index, row ->

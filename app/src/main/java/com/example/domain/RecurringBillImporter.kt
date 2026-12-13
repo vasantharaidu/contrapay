@@ -150,7 +150,7 @@ object RecurringBillImporter {
         ZipInputStream(BufferedInputStream(ByteArrayInputStream(bytes))).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                val name = entry.name.trimStart('/').replace('\\', '/').lowercase(Locale.US)
+                val name = entry.name.replace('\\', '/').removePrefix("./").trimStart('/').lowercase(Locale.US)
                 when {
                     name == "xl/sharedstrings.xml" -> sharedStringsXml = zis.readBytes()
                     name.startsWith("xl/worksheets/") && name.endsWith(".xml") -> {
@@ -186,18 +186,33 @@ object RecurringBillImporter {
         return emptyList()
     }
 
-    private fun createSaxParserFactory(): SAXParserFactory {
-        return SAXParserFactory.newInstance().apply {
-            isNamespaceAware = false
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+    private fun createSaxParser(): javax.xml.parsers.SAXParser {
+        return runCatching {
+            SAXParserFactory.newInstance().apply {
+                isNamespaceAware = false
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            }.newSAXParser()
+        }.getOrElse {
+            SAXParserFactory.newInstance().newSAXParser()
         }
+    }
+
+    private fun getAttr(attributes: Attributes?, target: String): String {
+        if (attributes == null) return ""
+        for (i in 0 until attributes.length) {
+            val rawName = attributes.getQName(i).takeIf { !it.isNullOrEmpty() } ?: attributes.getLocalName(i)
+            if (localName(rawName) == target) {
+                return attributes.getValue(i).orEmpty()
+            }
+        }
+        return attributes.getValue(target).orEmpty()
     }
 
     private fun parseSharedStrings(stream: InputStream): List<String> {
         val list = mutableListOf<String>()
-        val saxParser = createSaxParserFactory().newSAXParser()
+        val saxParser = createSaxParser()
         saxParser.parse(stream, object : DefaultHandler() {
             private var inSi = false
             private var inT = false
@@ -239,7 +254,7 @@ object RecurringBillImporter {
 
     private fun parseWorksheetRows(stream: InputStream, sharedStrings: List<String>): List<List<String>> {
         val rows = mutableListOf<List<String>>()
-        val saxParser = createSaxParserFactory().newSAXParser()
+        val saxParser = createSaxParser()
         saxParser.parse(stream, object : DefaultHandler() {
             private var currentRow = mutableListOf<String>()
             private var cellType = ""
@@ -254,8 +269,8 @@ object RecurringBillImporter {
                 when (localName(qName?.ifEmpty { localName } ?: localName)) {
                     "row" -> currentRow = mutableListOf()
                     "c" -> {
-                        cellType = attributes?.getValue("t").orEmpty()
-                        val ref = attributes?.getValue("r").orEmpty()
+                        cellType = getAttr(attributes, "t")
+                        val ref = getAttr(attributes, "r")
                         cellColIndex = columnRefToIndex(ref, currentRow.size)
                         cellText.setLength(0)
                         inValue = false
@@ -421,10 +436,10 @@ object RecurringBillImporter {
             return parseSingleLineNotepad(cells[0])
         }
 
-        // If there is no header and Col 0 is a serial number (e.g. "1", "2") while Col 1 is text, shift right by 1
+        // If there is no header and Col 0 is blank or a serial number (e.g. "1", "2") while Col 1 is text, shift right by 1
         val shift = if (!hasHeader &&
             cells.size >= 3 &&
-            cells[0].matches(Regex("""^\d{1,3}\.?$""")) &&
+            (cells[0].isBlank() || cells[0].matches(Regex("""^\d{1,3}\.?$"""))) &&
             parseCellAmountPaise(cells[1]) == null &&
             cells[1].any { it.isLetter() }
         ) 1 else 0

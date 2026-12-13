@@ -74,6 +74,15 @@ data class CategoryBudgetProgress(
         else ((spentPaise * 100L) / budget.limitPaise).toInt().coerceAtLeast(0)
 }
 
+data class TemplateImportUiState(
+    val isLoading: Boolean = false,
+    val rows: List<com.example.domain.ParsedRecurringBillRow> = emptyList(),
+    val sourceLabel: String? = null,
+    val statusText: String? = null,
+    val errorText: String? = null,
+    val revision: Int = 0
+)
+
 data class ContraDashboardData(
     val profile: UserProfile?,
     val wallets: List<WalletBalanceSummary>,
@@ -101,6 +110,9 @@ class ContraPayViewModel(
 
     private val _selectedGroupId = MutableStateFlow<String?>(null)
     val selectedGroupId: StateFlow<String?> = _selectedGroupId.asStateFlow()
+
+    private val _templateImportState = MutableStateFlow(TemplateImportUiState())
+    val templateImportState: StateFlow<TemplateImportUiState> = _templateImportState.asStateFlow()
 
     private val syncRestartTrigger = MutableStateFlow(0)
 
@@ -666,6 +678,143 @@ class ContraPayViewModel(
         }
     }
 
+    fun loadRecurringTemplateFromUri(context: android.content.Context, uri: android.net.Uri) {
+        val appContext = context.applicationContext
+        _templateImportState.value = _templateImportState.value.copy(
+            isLoading = true,
+            errorText = null,
+            statusText = "Reading selected file..."
+        )
+        viewModelScope.launch {
+            val fileName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Template File"
+            }
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.domain.RecurringBillImporter.parseFromUri(appContext, uri)
+            }
+            result
+                .onSuccess { rows ->
+                    _templateImportState.value = TemplateImportUiState(
+                        isLoading = false,
+                        rows = rows,
+                        sourceLabel = "Loaded $fileName",
+                        statusText = null,
+                        errorText = null,
+                        revision = _templateImportState.value.revision + 1
+                    )
+                }
+                .onFailure { err ->
+                    _templateImportState.value = _templateImportState.value.copy(
+                        isLoading = false,
+                        statusText = null,
+                        errorText = "Could not load $fileName: ${err.localizedMessage ?: "Unsupported format"}"
+                    )
+                }
+        }
+    }
+
+    fun loadRecurringTemplateFromText(rawText: String, sourceLabel: String) {
+        val rows = com.example.domain.RecurringBillImporter.parsePlainTextOrCsv(rawText)
+        if (rows.isEmpty()) {
+            _templateImportState.value = _templateImportState.value.copy(
+                isLoading = false,
+                statusText = null,
+                errorText = "No valid rows found. Example: Milk, 420, Weekly, Sun, Groceries"
+            )
+        } else {
+            _templateImportState.value = TemplateImportUiState(
+                isLoading = false,
+                rows = rows,
+                sourceLabel = sourceLabel,
+                statusText = null,
+                errorText = null,
+                revision = _templateImportState.value.revision + 1
+            )
+        }
+    }
+
+    fun saveExcelTemplateToUri(context: android.content.Context, uri: android.net.Uri) {
+        val appContext = context.applicationContext
+        _templateImportState.value = _templateImportState.value.copy(
+            isLoading = true,
+            errorText = null,
+            statusText = "Saving Excel template..."
+        )
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.data.StatementExporter.writeRecurringTemplateToUri(appContext, uri)
+            }
+            result
+                .onSuccess {
+                    _templateImportState.value = _templateImportState.value.copy(
+                        isLoading = false,
+                        errorText = null,
+                        statusText = "Excel template saved! Edit in Excel/Sheets, then tap Upload Template File."
+                    )
+                    _toastMessage.value = "Excel template saved to device"
+                }
+                .onFailure { err ->
+                    _templateImportState.value = _templateImportState.value.copy(
+                        isLoading = false,
+                        statusText = null,
+                        errorText = err.localizedMessage ?: "Could not save Excel template"
+                    )
+                }
+        }
+    }
+
+    fun saveCsvTemplateToUri(context: android.content.Context, uri: android.net.Uri) {
+        val appContext = context.applicationContext
+        _templateImportState.value = _templateImportState.value.copy(
+            isLoading = true,
+            errorText = null,
+            statusText = "Saving CSV template..."
+        )
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.data.StatementExporter.writeRecurringTemplateCsvToUri(appContext, uri)
+            }
+            result
+                .onSuccess {
+                    _templateImportState.value = _templateImportState.value.copy(
+                        isLoading = false,
+                        errorText = null,
+                        statusText = "CSV template saved! Edit in any text/sheet app, then tap Upload Template File."
+                    )
+                    _toastMessage.value = "CSV template saved to device"
+                }
+                .onFailure { err ->
+                    _templateImportState.value = _templateImportState.value.copy(
+                        isLoading = false,
+                        statusText = null,
+                        errorText = err.localizedMessage ?: "Could not save CSV template"
+                    )
+                }
+        }
+    }
+
+    fun setTemplateImportError(message: String) {
+        _templateImportState.value = _templateImportState.value.copy(
+            isLoading = false,
+            statusText = null,
+            errorText = message
+        )
+    }
+
+    fun clearTemplateImportState() {
+        _templateImportState.value = TemplateImportUiState()
+    }
+
     fun importRecurringBills(
         rows: List<com.example.domain.ParsedRecurringBillRow>,
         wallet: AccountWallet
@@ -673,6 +822,7 @@ class ContraPayViewModel(
         viewModelScope.launch {
             repository.importRecurringBillsBatch(currentUserId, rows, wallet)
                 .onSuccess { summary ->
+                    clearTemplateImportState()
                     val parts = buildList {
                         if (summary.createdCount > 0) add("${summary.createdCount} added")
                         if (summary.updatedCount > 0) add("${summary.updatedCount} updated")

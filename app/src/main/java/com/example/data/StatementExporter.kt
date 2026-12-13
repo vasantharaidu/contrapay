@@ -184,7 +184,8 @@ object StatementExporter {
 
     fun writeRecurringTemplateToUri(context: Context, uri: android.net.Uri): Result<Unit> {
         return runCatching {
-            val out = context.contentResolver.openOutputStream(uri)
+            val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                ?: context.contentResolver.openOutputStream(uri)
                 ?: error("Could not open selected destination to save Excel template")
             out.use { stream ->
                 ExcelWorkbookExporter.writeRecurringImportTemplateToStream(stream)
@@ -204,7 +205,8 @@ object StatementExporter {
 
     fun writeRecurringTemplateCsvToUri(context: Context, uri: android.net.Uri): Result<Unit> {
         return runCatching {
-            val out = context.contentResolver.openOutputStream(uri)
+            val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                ?: context.contentResolver.openOutputStream(uri)
                 ?: error("Could not open selected destination to save CSV template")
             out.use { stream ->
                 stream.write(buildRecurringTemplateCsv().toByteArray(Charsets.UTF_8))

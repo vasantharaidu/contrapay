@@ -125,6 +125,13 @@ fun BillsBudgetsScreen(
     onMarkBillPaid: (RecurringBill, Long) -> Unit,
     onLogDailySpend: (RecurringBill, Long, String?) -> Unit,
     onImportBills: (List<ParsedRecurringBillRow>, AccountWallet) -> Unit,
+    showImportDialog: Boolean,
+    onShowImportDialogChange: (Boolean) -> Unit,
+    templateImportState: com.example.viewmodel.TemplateImportUiState,
+    onRequestPickTemplateFile: () -> Unit,
+    onRequestSaveExcelTemplate: () -> Unit,
+    onRequestSaveCsvTemplate: () -> Unit,
+    onParseTemplateText: (rawText: String, sourceLabel: String) -> Unit,
     onDeleteBill: (String) -> Unit,
     onOpenCharts: () -> Unit = {},
     onShowMessage: (String) -> Unit,
@@ -176,7 +183,6 @@ fun BillsBudgetsScreen(
 
     var showBillDialog by remember { mutableStateOf(false) }
     var editingBill by remember { mutableStateOf<RecurringBill?>(null) }
-    var showImportDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var billPreset by remember { mutableStateOf<RecurringBillPreset?>(null) }
     var payingBill by remember { mutableStateOf<RecurringBill?>(null) }
     var loggingDailyBill by remember { mutableStateOf<RecurringBill?>(null) }
@@ -434,7 +440,7 @@ fun BillsBudgetsScreen(
                             if (data.wallets.isEmpty()) {
                                 onShowMessage("Add a wallet first before importing recurring bills")
                             } else {
-                                showImportDialog = true
+                                onShowImportDialogChange(true)
                             }
                         },
                         modifier = Modifier
@@ -923,10 +929,15 @@ fun BillsBudgetsScreen(
         ImportRecurringBillsDialog(
             wallets = data.wallets.map { it.wallet },
             existingBills = data.bills,
-            onDismiss = { showImportDialog = false },
+            importState = templateImportState,
+            onRequestPickFile = onRequestPickTemplateFile,
+            onRequestSaveExcelTemplate = onRequestSaveExcelTemplate,
+            onRequestSaveCsvTemplate = onRequestSaveCsvTemplate,
+            onParseText = onParseTemplateText,
+            onDismiss = { onShowImportDialogChange(false) },
             onImportSelected = { rows, wallet ->
                 onImportBills(rows, wallet)
-                showImportDialog = false
+                onShowImportDialogChange(false)
             },
             onDownloadExcelTemplate = {
                 StatementExporter.exportRecurringTemplateXlsxAndShare(context)
