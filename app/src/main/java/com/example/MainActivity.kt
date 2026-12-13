@@ -152,31 +152,41 @@ private fun ContraPayRoot() {
     var forceOnboardingForSession by remember { mutableStateOf(false) }
 
     // Register template file-picker and save launchers UNCONDITIONALLY at the root
-    // so Android ActivityResultRegistry ALWAYS delivers returned URIs even after Activity recreation.
-    var pendingPickedTemplateUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingSaveXlsxTemplateUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingSaveCsvTemplateUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingTemplateLauncherError by remember { mutableStateOf<String?>(null) }
+    // and store URIs in rememberSaveable so Activity recreation during SAF never drops returned URIs.
+    var pendingPickedTemplateUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSaveXlsxTemplateUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSaveCsvTemplateUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingTemplateLauncherError by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+
+    val pendingPickedTemplateUri = remember(pendingPickedTemplateUriStr) {
+        pendingPickedTemplateUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+    val pendingSaveXlsxTemplateUri = remember(pendingSaveXlsxTemplateUriStr) {
+        pendingSaveXlsxTemplateUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+    val pendingSaveCsvTemplateUri = remember(pendingSaveCsvTemplateUriStr) {
+        pendingSaveCsvTemplateUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
 
     val rootOpenDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) pendingPickedTemplateUri = uri
+        if (uri != null) pendingPickedTemplateUriStr = uri.toString()
     }
     val rootGetContentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) pendingPickedTemplateUri = uri
+        if (uri != null) pendingPickedTemplateUriStr = uri.toString()
     }
     val rootSaveXlsxLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
-        if (uri != null) pendingSaveXlsxTemplateUri = uri
+        if (uri != null) pendingSaveXlsxTemplateUriStr = uri.toString()
     }
     val rootSaveCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
-        if (uri != null) pendingSaveCsvTemplateUri = uri
+        if (uri != null) pendingSaveCsvTemplateUriStr = uri.toString()
     }
 
     val launchPickTemplateFile: () -> Unit = {
@@ -368,11 +378,11 @@ private fun ContraPayRoot() {
                         userEmail = signedInUser.email,
                         authSessionNonce = authSessionNonce,
                         pendingPickedTemplateUri = pendingPickedTemplateUri,
-                        onConsumePickedTemplateUri = { pendingPickedTemplateUri = null },
+                        onConsumePickedTemplateUri = { pendingPickedTemplateUriStr = null },
                         pendingSaveXlsxTemplateUri = pendingSaveXlsxTemplateUri,
-                        onConsumeSaveXlsxTemplateUri = { pendingSaveXlsxTemplateUri = null },
+                        onConsumeSaveXlsxTemplateUri = { pendingSaveXlsxTemplateUriStr = null },
                         pendingSaveCsvTemplateUri = pendingSaveCsvTemplateUri,
-                        onConsumeSaveCsvTemplateUri = { pendingSaveCsvTemplateUri = null },
+                        onConsumeSaveCsvTemplateUri = { pendingSaveCsvTemplateUriStr = null },
                         pendingTemplateLauncherError = pendingTemplateLauncherError,
                         onConsumeTemplateLauncherError = { pendingTemplateLauncherError = null },
                         onRequestPickTemplateFile = launchPickTemplateFile,
@@ -433,6 +443,11 @@ private fun AuthenticatedContraPayShell(
     val feedbackHistory by viewModel.feedbackHistory.collectAsStateWithLifecycle()
     val archives by viewModel.archives.collectAsStateWithLifecycle()
     val templateImportState by viewModel.templateImportState.collectAsStateWithLifecycle()
+
+    val safeSignOut: () -> Unit = {
+        viewModel.stopListenersForSignOut()
+        onRequestSignOut()
+    }
 
     // Ensure a fresh sign-in session never remains stuck on a stale error from a prior session
     LaunchedEffect(currentUserId, authSessionNonce) {
@@ -692,7 +707,7 @@ private fun AuthenticatedContraPayShell(
                 archives = archives,
                 onReactivateWithRestore = { archive -> viewModel.reactivateAccount(archive) },
                 onReactivateFresh = { viewModel.reactivateAccount(null) },
-                onSignOut = onRequestSignOut
+                onSignOut = safeSignOut
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -818,10 +833,43 @@ private fun AuthenticatedContraPayShell(
             ) {
                 when (val state = dashboardUiState) {
                     UiState.Loading -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        var showSlowSyncRecovery by remember { mutableStateOf(false) }
+                        LaunchedEffect(currentUserId, authSessionNonce) {
+                            showSlowSyncRecovery = false
+                            delay(7_000L)
+                            showSlowSyncRecovery = true
+                        }
+                        Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 CircularProgressIndicator()
                                 Text("Syncing ContraPay ledger...", style = MaterialTheme.typography.bodySmall)
+                                if (showSlowSyncRecovery) {
+                                    Text(
+                                        text = "Taking longer than usual — check your connection or retry sync.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(
+                                            onClick = {
+                                                showSlowSyncRecovery = false
+                                                viewModel.retrySync()
+                                            },
+                                            modifier = Modifier.testTag("slow_sync_retry_button")
+                                        ) {
+                                            Text("Retry Sync")
+                                        }
+                                        OutlinedButton(
+                                            onClick = safeSignOut,
+                                            modifier = Modifier.testTag("slow_sync_sign_out_button")
+                                        ) {
+                                            Text("Sign Out")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -842,7 +890,7 @@ private fun AuthenticatedContraPayShell(
                                             Text("Retry Sync")
                                         }
                                         OutlinedButton(
-                                            onClick = onRequestSignOut,
+                                            onClick = safeSignOut,
                                             modifier = Modifier.weight(1f).height(48.dp).testTag("error_sign_out_button")
                                         ) {
                                             Text("Sign Out")
@@ -989,10 +1037,10 @@ private fun AuthenticatedContraPayShell(
                                     onClearAllData = { viewModel.clearAllDataAndStartFresh() },
                                     onDeleteAccount = {
                                         viewModel.deactivateAccountWithArchive {
-                                            onRequestSignOut()
+                                            safeSignOut()
                                         }
                                     },
-                                    onSignOut = onRequestSignOut,
+                                    onSignOut = safeSignOut,
                                     updateAvailableVersion = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease?.normalizedVersion,
                                     autoUpdateEnabled = updatePrefs.autoCheckOnLaunch
                                 )

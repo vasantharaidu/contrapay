@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,8 +181,11 @@ fun BillsBudgetsScreen(
             .sortedDescending()
     }
 
-    var selectedBudgetTab by remember { mutableStateOf(BudgetPeriod.MONTHLY) }
-    var selectedMonthKey by remember(data.currentMonthKey) { mutableStateOf(data.currentMonthKey) }
+    var selectedBudgetTabName by rememberSaveable { mutableStateOf(BudgetPeriod.MONTHLY.name) }
+    val selectedBudgetTab = remember(selectedBudgetTabName) {
+        BudgetPeriod.entries.firstOrNull { it.name == selectedBudgetTabName } ?: BudgetPeriod.MONTHLY
+    }
+    var selectedMonthKey by rememberSaveable(data.currentMonthKey) { mutableStateOf(data.currentMonthKey) }
 
     var showBudgetDialog by remember { mutableStateOf(false) }
     var showCopyBudgetDialog by remember { mutableStateOf(false) }
@@ -333,7 +337,7 @@ fun BillsBudgetsScreen(
                         }
                         FilterChip(
                             selected = selectedBudgetTab == period,
-                            onClick = { selectedBudgetTab = period },
+                            onClick = { selectedBudgetTabName = period.name },
                             label = { Text("${period.displayName} ($count)") },
                             modifier = Modifier.testTag("budget_tab_${period.name.lowercase()}")
                         )
@@ -343,7 +347,14 @@ fun BillsBudgetsScreen(
                 if (selectedBudgetTab == BudgetPeriod.MONTHLY) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(availableMonths, key = { it }) { m ->
-                            val label = if (m == data.currentMonthKey) "$m (Now)" else m
+                            val monthBudgetCount = data.budgets.count {
+                                it.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.budget.monthKey == m
+                            }
+                            val label = buildString {
+                                append(m)
+                                if (m == data.currentMonthKey) append(" (Now)")
+                                if (monthBudgetCount > 0) append(" • $monthBudgetCount")
+                            }
                             FilterChip(
                                 selected = selectedMonthKey == m,
                                 onClick = { selectedMonthKey = m },
@@ -466,6 +477,9 @@ fun BillsBudgetsScreen(
                         .map { it.budget }
                         .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == repullSourceMonth }
                 }
+                val quickPrevExpenseItems = remember(data.entries, previousMonthKey) {
+                    buildExpenseDerivedBudgetItems(data.entries, previousMonthKey)
+                }
                 val quickRecurringBills = remember(data.bills) {
                     data.bills.filter { it.active && it.categoryEnum.budgetEligible && it.amountPaise > 0L }
                 }
@@ -491,9 +505,11 @@ fun BillsBudgetsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (selectedBudgetTab == BudgetPeriod.MONTHLY && (quickSourceBudgets.isNotEmpty() || quickRecurringBills.isNotEmpty())) {
-                            val quickItems = if (quickSourceBudgets.isNotEmpty()) {
-                                quickSourceBudgets.map { b ->
+                        if (selectedBudgetTab == BudgetPeriod.MONTHLY &&
+                            (quickSourceBudgets.isNotEmpty() || quickPrevExpenseItems.isNotEmpty() || quickRecurringBills.isNotEmpty())
+                        ) {
+                            val quickItems = when {
+                                quickSourceBudgets.isNotEmpty() -> quickSourceBudgets.map { b ->
                                     PlannedMonthlyBudgetItem(
                                         category = b.categoryEnum,
                                         title = b.title,
@@ -505,8 +521,8 @@ fun BillsBudgetsScreen(
                                         reminderDaysBefore = b.reminderDaysBefore
                                     )
                                 }
-                            } else {
-                                quickRecurringBills.map { bill ->
+                                quickPrevExpenseItems.isNotEmpty() -> quickPrevExpenseItems
+                                else -> quickRecurringBills.map { bill ->
                                     PlannedMonthlyBudgetItem(
                                         category = bill.categoryEnum,
                                         title = bill.title.trim().take(80),
@@ -519,10 +535,13 @@ fun BillsBudgetsScreen(
                                     )
                                 }
                             }
-                            val quickLabel = if (quickSourceBudgets.isNotEmpty()) {
-                                "Copy $repullSourceMonth As-Is (${quickItems.size} items, Unpaid)"
-                            } else {
-                                "Copy Recurring Bills (${quickItems.size} items, Unpaid)"
+                            val quickLabel = when {
+                                quickSourceBudgets.isNotEmpty() ->
+                                    "Copy $repullSourceMonth As-Is (${quickItems.size} items, Unpaid)"
+                                quickPrevExpenseItems.isNotEmpty() ->
+                                    "Copy $previousMonthKey Spend as Budget (${quickItems.size} items, Unpaid)"
+                                else ->
+                                    "Copy Recurring Bills (${quickItems.size} items, Unpaid)"
                             }
                             Button(
                                 onClick = {
@@ -543,6 +562,17 @@ fun BillsBudgetsScreen(
                                     .testTag("review_before_copy_button")
                             ) {
                                 Text("Review & Adjust Amounts Before Copying")
+                            }
+                        } else if (selectedBudgetTab == BudgetPeriod.MONTHLY) {
+                            OutlinedButton(
+                                onClick = { showCopyBudgetDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_budget_planner_empty_button")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Plan Monthly Budget / Load Starter")
                             }
                         }
                     }
@@ -1061,6 +1091,7 @@ fun BillsBudgetsScreen(
             currentMonthKey = data.currentMonthKey,
             availableMonths = availableMonths,
             allBudgets = data.budgets.map { it.budget },
+            allEntries = data.entries,
             recurringBills = data.bills,
             onDismiss = { showCopyBudgetDialog = false },
             onSavePlannedBudgets = { dst, items, overwrite ->

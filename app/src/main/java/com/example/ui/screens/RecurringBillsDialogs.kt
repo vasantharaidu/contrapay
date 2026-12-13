@@ -2,11 +2,13 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -363,11 +365,11 @@ fun ImportRecurringBillsDialog(
         }
     }
 
-    val selectedFlags = remember { mutableStateListOf<Boolean>() }
-    androidx.compose.runtime.LaunchedEffect(importState.revision, matchStatuses) {
-        selectedFlags.clear()
-        matchStatuses.forEach { status ->
-            selectedFlags.add(status != ImportMatchStatus.DUPLICATE_SAME)
+    val selectedFlags = remember(importState.revision, matchStatuses) {
+        mutableStateListOf<Boolean>().apply {
+            matchStatuses.forEach { status ->
+                add(status != ImportMatchStatus.DUPLICATE_SAME)
+            }
         }
     }
 
@@ -399,18 +401,17 @@ fun ImportRecurringBillsDialog(
             tonalElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.88f)
                 .imePadding()
-                .padding(vertical = 16.dp)
-                .heightIn(max = 640.dp)
+                .padding(vertical = 12.dp)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                // Header
+                // Sticky Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -431,218 +432,234 @@ fun ImportRecurringBillsDialog(
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
 
-                // Mode Switcher
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+                // Single Unified Scrollable Body so Preview rows NEVER get crushed off-screen!
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    FilterChip(
-                        selected = mode == 0,
-                        onClick = { mode = 0 },
-                        label = { Text("Upload File (.xlsx / .csv)") },
-                        modifier = Modifier.weight(1f).testTag("import_mode_file")
-                    )
-                    FilterChip(
-                        selected = mode == 1,
-                        onClick = { mode = 1 },
-                        label = { Text("Notepad Paste") },
-                        modifier = Modifier.weight(1f).testTag("import_mode_notepad")
-                    )
-                }
-
-                if (mode == 0) {
-                    // Primary Upload CTA (launched via root-level ActivityResultLauncher so it NEVER drops results)
-                    Button(
-                        onClick = onRequestPickFile,
-                        enabled = !importState.isLoading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("pick_recurring_file_button")
-                    ) {
-                        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (importState.isLoading) "Reading File..." else "Upload Template File (.xlsx / .csv / .txt)")
-                    }
-
-                    // Template Download / Quick Load Row
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item(key = "save_xlsx") {
-                            OutlinedButton(
-                                onClick = onRequestSaveExcelTemplate,
-                                enabled = !importState.isLoading,
-                                modifier = Modifier.testTag("download_recurring_template_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Save Excel (.xlsx)")
-                            }
-                        }
-                        item(key = "save_csv") {
-                            OutlinedButton(
-                                onClick = onRequestSaveCsvTemplate,
-                                enabled = !importState.isLoading,
-                                modifier = Modifier.testTag("download_recurring_csv_template_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Save CSV")
-                            }
-                        }
-                        item(key = "quick_starter") {
-                            FilledTonalButton(
-                                onClick = {
-                                    onParseText(
-                                        RecurringBillImporter.sampleNotepadTemplate(),
-                                        "Starter template loaded"
-                                    )
-                                },
-                                modifier = Modifier.testTag("load_builtin_template_preview_button")
-                            ) {
-                                Text("Quick Starter List")
-                            }
-                        }
-                        item(key = "share_xlsx") {
-                            TextButton(
-                                onClick = {
-                                    onDownloadExcelTemplate()
-                                    onShowMessage("Sample Excel template ready to share")
-                                },
-                                modifier = Modifier.testTag("share_recurring_template_button")
-                            ) {
-                                Text("Share .xlsx")
-                            }
-                        }
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = notepadText,
-                        onValueChange = { notepadText = it },
-                        label = { Text("Paste Excel / CSV / Notepad lines") },
-                        placeholder = { Text("Milk Delivery, 420, Weekly, Sun, Groceries") },
-                        minLines = 3,
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("notepad_paste_input")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { onParseText(notepadText, "Notepad parsed") },
-                            modifier = Modifier.weight(1f).testTag("parse_notepad_button")
+                    // Mode Switcher
+                    item(key = "mode_switcher") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Parse List")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                notepadText = RecurringBillImporter.sampleNotepadTemplate()
-                            },
-                            modifier = Modifier.testTag("load_sample_notepad_button")
-                        ) {
-                            Text("Fill Sample")
-                        }
-                    }
-                }
-
-                if (importState.isLoading) {
-                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                // Payment Wallet selector
-                if (wallets.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        item(key = "wallet_label") {
-                            Text(
-                                text = "Wallet:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        items(wallets, key = { it.id }) { w ->
                             FilterChip(
-                                selected = selectedWallet.id == w.id,
-                                onClick = { selectedWalletId = w.id },
-                                label = { Text(w.name) }
+                                selected = mode == 0,
+                                onClick = { mode = 0 },
+                                label = { Text("Upload File (.xlsx / .csv)") },
+                                modifier = Modifier.weight(1f).testTag("import_mode_file")
+                            )
+                            FilterChip(
+                                selected = mode == 1,
+                                onClick = { mode = 1 },
+                                label = { Text("Notepad Paste") },
+                                modifier = Modifier.weight(1f).testTag("import_mode_notepad")
                             )
                         }
                     }
-                }
 
-                if (importState.errorText != null) {
-                    Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = importState.errorText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
+                    // Upload or Paste Controls
+                    item(key = "upload_or_paste") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (mode == 0) {
+                                Button(
+                                    onClick = onRequestPickFile,
+                                    enabled = !importState.isLoading,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("pick_recurring_file_button")
+                                ) {
+                                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(if (importState.isLoading) "Reading File..." else "Upload Template File (.xlsx / .csv / .txt)")
+                                }
 
-                if (computedStatusText != null) {
-                    Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = computedStatusText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
-
-                // Guaranteed-visible Scrollable Preview List
-                if (parsedRows.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Preview (${parsedRows.size} items)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (actionableCount > 0) {
-                            val allSelected = chosen.size == actionableCount
-                            TextButton(
-                                onClick = {
-                                    val next = !allSelected
-                                    for (i in selectedFlags.indices) {
-                                        if (matchStatuses.getOrElse(i) { ImportMatchStatus.NEW } != ImportMatchStatus.DUPLICATE_SAME) {
-                                            selectedFlags[i] = next
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    item(key = "save_xlsx") {
+                                        OutlinedButton(
+                                            onClick = onRequestSaveExcelTemplate,
+                                            enabled = !importState.isLoading,
+                                            modifier = Modifier.testTag("download_recurring_template_button")
+                                        ) {
+                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Save Excel (.xlsx)")
+                                        }
+                                    }
+                                    item(key = "save_csv") {
+                                        OutlinedButton(
+                                            onClick = onRequestSaveCsvTemplate,
+                                            enabled = !importState.isLoading,
+                                            modifier = Modifier.testTag("download_recurring_csv_template_button")
+                                        ) {
+                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Save CSV")
+                                        }
+                                    }
+                                    item(key = "quick_starter") {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                onParseText(
+                                                    RecurringBillImporter.sampleNotepadTemplate(),
+                                                    "Starter template loaded"
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("load_builtin_template_preview_button")
+                                        ) {
+                                            Text("Quick Starter List")
+                                        }
+                                    }
+                                    item(key = "share_xlsx") {
+                                        TextButton(
+                                            onClick = {
+                                                onDownloadExcelTemplate()
+                                                onShowMessage("Sample Excel template ready to share")
+                                            },
+                                            modifier = Modifier.testTag("share_recurring_template_button")
+                                        ) {
+                                            Text("Share .xlsx")
                                         }
                                     }
                                 }
-                            ) {
-                                Text(if (allSelected) "Deselect All" else "Select All")
+                            } else {
+                                OutlinedTextField(
+                                    value = notepadText,
+                                    onValueChange = { notepadText = it },
+                                    label = { Text("Paste Excel / CSV / Notepad lines") },
+                                    placeholder = { Text("Milk Delivery, 420, Weekly, Sun, Groceries") },
+                                    minLines = 3,
+                                    maxLines = 5,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("notepad_paste_input")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { onParseText(notepadText, "Notepad parsed") },
+                                        modifier = Modifier.weight(1f).testTag("parse_notepad_button")
+                                    ) {
+                                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Parse List")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            notepadText = RecurringBillImporter.sampleNotepadTemplate()
+                                        },
+                                        modifier = Modifier.testTag("load_sample_notepad_button")
+                                    ) {
+                                        Text("Fill Sample")
+                                    }
+                                }
                             }
                         }
                     }
-                    HorizontalDivider()
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(min = 72.dp, max = 240.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        itemsIndexed(parsedRows) { index, row ->
+
+                    if (importState.isLoading) {
+                        item(key = "loading_bar") {
+                            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    if (wallets.isNotEmpty()) {
+                        item(key = "wallet_selector") {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item(key = "wallet_label") {
+                                    Text(
+                                        text = "Wallet:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                items(wallets, key = { it.id }) { w ->
+                                    FilterChip(
+                                        selected = selectedWallet.id == w.id,
+                                        onClick = { selectedWalletId = w.id },
+                                        label = { Text(w.name) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (importState.errorText != null) {
+                        item(key = "error_banner") {
+                            Surface(
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = importState.errorText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (computedStatusText != null) {
+                        item(key = "status_banner") {
+                            Surface(
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = computedStatusText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (parsedRows.isNotEmpty()) {
+                        item(key = "preview_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Preview (${parsedRows.size} items)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (actionableCount > 0) {
+                                    val allSelected = chosen.size == actionableCount
+                                    TextButton(
+                                        onClick = {
+                                            val next = !allSelected
+                                            for (i in selectedFlags.indices) {
+                                                if (matchStatuses.getOrElse(i) { ImportMatchStatus.NEW } != ImportMatchStatus.DUPLICATE_SAME) {
+                                                    selectedFlags[i] = next
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Text(if (allSelected) "Deselect All" else "Select All")
+                                    }
+                                }
+                            }
+                        }
+
+                        itemsIndexed(parsedRows, key = { idx, row -> "row_${idx}_${row.title}_${row.frequency.name}" }) { index, row ->
                             val checked = selectedFlags.getOrElse(index) { false }
                             val match = matchStatuses.getOrElse(index) { ImportMatchStatus.NEW }
                             val existing = existingByKey[normBillKey(row.title, row.frequency)]
@@ -659,49 +676,59 @@ fun ImportRecurringBillsDialog(
                                 }
                                 ImportMatchStatus.DUPLICATE_SAME -> "Already exists (skipped)" to MaterialTheme.colorScheme.onSurfaceVariant
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Checkbox(
-                                    checked = checked,
-                                    enabled = match != ImportMatchStatus.DUPLICATE_SAME,
-                                    onCheckedChange = { isChecked ->
-                                        if (index < selectedFlags.size) {
-                                            selectedFlags[index] = isChecked
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        enabled = match != ImportMatchStatus.DUPLICATE_SAME,
+                                        onCheckedChange = { isChecked ->
+                                            if (index < selectedFlags.size) {
+                                                selectedFlags[index] = isChecked
+                                            }
                                         }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = row.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "$schedule • ${row.category.displayName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = statusBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusColor
+                                        )
                                     }
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = row.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "$schedule • ${row.category.displayName}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = statusBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = statusColor
+                                        text = ContraPaiseEngine.formatInr(row.budgetPaise),
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        )
                                     )
                                 }
-                                Text(
-                                    text = ContraPaiseEngine.formatInr(row.budgetPaise),
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum"
-                                    )
-                                )
                             }
                         }
                     }
                 }
 
-                // Bottom Action Bar
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                // Sticky Bottom Action Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)

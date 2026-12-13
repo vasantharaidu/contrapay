@@ -24,8 +24,8 @@ class OnboardingPreferencesStore(private val context: Context) {
 
     val completedUidsFlow: Flow<Set<String>> = context.contraOnboardingDataStore.data
         .catch { e ->
-            if (e is IOException) emit(emptyPreferences())
-            else throw e
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            emit(emptyPreferences())
         }
         .map { prefs -> prefs[Keys.COMPLETED_UIDS] ?: emptySet() }
 

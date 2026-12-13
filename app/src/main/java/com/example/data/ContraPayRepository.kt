@@ -1183,13 +1183,14 @@ class ContraPayRepository(
             val validItems = items.filter { it.category.budgetEligible && it.limitPaise in 1L..100_000_000_000L }
             if (validItems.isEmpty()) return Result.success(CopyBudgetsSummary(0, 0, 0))
 
-            val snap = userDoc(uid).collection("budgets").get().await()
-            val existingTargetByKey = snap
+            val col = userDoc(uid).collection("budgets")
+            val snap = col.whereEqualTo("monthKey", targetMonthKey).get().await()
+            val existingTargetDocs = snap
                 .toObjects(MonthlyBudget::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .filter { it.budgetPeriodEnum == BudgetPeriod.MONTHLY && it.monthKey == targetMonthKey }
-                .associateBy { monthlyBudgetItemKey(it.categoryEnum, it.title) }
+            val existingTargetByKey = existingTargetDocs.associateBy { monthlyBudgetItemKey(it.categoryEnum, it.title) }
+            val existingTargetById = existingTargetDocs.associateBy { it.id }
 
-            val col = userDoc(uid).collection("budgets")
             val seenDocIds = mutableSetOf<String>()
             var createdCount = 0
             var updatedCount = 0
@@ -1208,7 +1209,8 @@ class ContraPayRepository(
                 val safeLimit = item.limitPaise.coerceIn(1L, 100_000_000_000L)
 
                 val itemKey = monthlyBudgetItemKey(safeCategory, safeTitle)
-                val existing = existingTargetByKey[itemKey]
+                val candidateDocId = monthlyBudgetDocId(targetMonthKey, safeCategory, safeTitle)
+                val existing = existingTargetByKey[itemKey] ?: existingTargetById[candidateDocId]
                 if (existing != null) {
                     if (overwriteExisting) {
                         val docId = existing.id.ifBlank { monthlyBudgetDocId(targetMonthKey, safeCategory, safeTitle) }

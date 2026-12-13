@@ -115,6 +115,7 @@ class ContraPayViewModel(
     val templateImportState: StateFlow<TemplateImportUiState> = _templateImportState.asStateFlow()
 
     private val syncRestartTrigger = MutableStateFlow(0)
+    private val _listenersActive = MutableStateFlow(true)
 
     val themeConfig: StateFlow<ActiveThemeConfig> = themeStore.themeConfigFlow
         .stateIn(
@@ -155,8 +156,13 @@ class ContraPayViewModel(
         }
     }
 
+    fun stopListenersForSignOut() {
+        _listenersActive.value = false
+    }
+
     fun retrySync() {
         viewModelScope.launch {
+            _listenersActive.value = true
             if (repository.isSignedInAs(currentUserId)) {
                 repository.refreshAuthToken()
             }
@@ -182,6 +188,7 @@ class ContraPayViewModel(
     }
 
     private val allGroupsFlow = repository.observeGroups(currentUserId)
+        .onStart { emit(emptyList()) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -192,9 +199,14 @@ class ContraPayViewModel(
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val dashboardState: StateFlow<UiState<ContraDashboardData>> = syncRestartTrigger
-        .flatMapLatest {
-            combine(
+    val dashboardState: StateFlow<UiState<ContraDashboardData>> = combine(
+        syncRestartTrigger,
+        _listenersActive
+    ) { _, active -> active }
+        .flatMapLatest { active ->
+            if (!active) {
+                kotlinx.coroutines.flow.emptyFlow()
+            } else combine(
                 coreFlow,
                 repository.observeBudgets(currentUserId),
                 repository.observeBills(currentUserId),
@@ -311,7 +323,6 @@ class ContraPayViewModel(
                     )
                 ) as UiState<ContraDashboardData>
             }
-                .onStart { emit(UiState.Loading) }
                 .retryWhen { cause, attempt ->
                     val firestoreError = generateSequence(cause) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -332,9 +343,8 @@ class ContraPayViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    if (!repository.isSignedInAs(currentUserId)) {
+                    if (!repository.isSignedInAs(currentUserId) || !_listenersActive.value) {
                         // User signed out mid-stream: never latch stale PERMISSION_DENIED into ViewModel state
-                        emit(UiState.Loading)
                     } else {
                         val rootError = firestoreError ?: error
                         Log.w(TAG, "Error observing ContraPay ledger", rootError)
@@ -344,19 +354,20 @@ class ContraPayViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(0L),
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 15_000L, replayExpirationMillis = Long.MAX_VALUE),
             initialValue = UiState.Loading
         )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val selectedGroupExpenses: StateFlow<List<GroupExpense>> = combine(
         _selectedGroupId,
+        _listenersActive,
         dashboardState.map { state ->
             val data = (state as? UiState.Success)?.data
             (data?.groups.orEmpty() + data?.archivedGroups.orEmpty())
         }
-    ) { groupId, groups ->
-        groups.firstOrNull { it.id == groupId }
+    ) { groupId, active, groups ->
+        if (!active) null else groups.firstOrNull { it.id == groupId }
     }
         .distinctUntilChanged { old, new -> old?.id == new?.id && old?.accessToken == new?.accessToken }
         .flatMapLatest { group ->
@@ -376,7 +387,7 @@ class ContraPayViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(0L),
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 15_000L, replayExpirationMillis = Long.MAX_VALUE),
             initialValue = emptyList()
         )
 
@@ -414,14 +425,18 @@ class ContraPayViewModel(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val archives: StateFlow<List<com.example.data.DataArchiveSnapshot>> = syncRestartTrigger
-        .flatMapLatest {
-            repository.observeArchives(currentUserId)
+    val archives: StateFlow<List<com.example.data.DataArchiveSnapshot>> = combine(
+        syncRestartTrigger,
+        _listenersActive
+    ) { _, active -> active }
+        .flatMapLatest { active ->
+            if (!active) kotlinx.coroutines.flow.emptyFlow()
+            else repository.observeArchives(currentUserId)
                 .catch { emit(emptyList()) }
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(0L),
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 15_000L, replayExpirationMillis = Long.MAX_VALUE),
             initialValue = emptyList()
         )
 
@@ -859,40 +874,57 @@ class ContraPayViewModel(
             statusText = "Reading selected file..."
         )
         viewModelScope.launch {
-            val fileName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    appContext.contentResolver.query(
-                        uri,
-                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                        null,
-                        null,
-                        null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
+            try {
+                val (fileName, result) = kotlinx.coroutines.withTimeout(15_000L) {
+                    val name = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            appContext.contentResolver.query(
+                                uri,
+                                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                null,
+                                null,
+                                null
+                            )?.use { cursor ->
+                                if (cursor.moveToFirst()) cursor.getString(0) else null
+                            }
+                        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Template File"
                     }
-                }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Template File"
-            }
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.example.domain.RecurringBillImporter.parseFromUri(appContext, uri)
-            }
-            result
-                .onSuccess { rows ->
-                    _templateImportState.value = TemplateImportUiState(
-                        isLoading = false,
-                        rows = rows,
-                        sourceLabel = "Loaded $fileName",
-                        statusText = null,
-                        errorText = null,
-                        revision = _templateImportState.value.revision + 1
-                    )
+                    val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.domain.RecurringBillImporter.parseFromUri(appContext, uri)
+                    }
+                    name to parsed
                 }
-                .onFailure { err ->
-                    _templateImportState.value = _templateImportState.value.copy(
-                        isLoading = false,
-                        statusText = null,
-                        errorText = "Could not load $fileName: ${err.localizedMessage ?: "Unsupported format"}"
-                    )
+                result
+                    .onSuccess { rows ->
+                        _templateImportState.value = TemplateImportUiState(
+                            isLoading = false,
+                            rows = rows,
+                            sourceLabel = "Loaded $fileName",
+                            statusText = null,
+                            errorText = null,
+                            revision = _templateImportState.value.revision + 1
+                        )
+                    }
+                    .onFailure { err ->
+                        _templateImportState.value = _templateImportState.value.copy(
+                            isLoading = false,
+                            statusText = null,
+                            errorText = "Could not load $fileName: ${err.localizedMessage ?: "Unsupported format"}"
+                        )
+                    }
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
+                val msg = if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                    "Timed out reading selected file. Save a local copy to Downloads or use Notepad Paste."
+                } else {
+                    "Could not read selected file: ${t.localizedMessage ?: "Unexpected error"}"
                 }
+                _templateImportState.value = _templateImportState.value.copy(
+                    isLoading = false,
+                    statusText = null,
+                    errorText = msg
+                )
+            }
         }
     }
 
@@ -924,25 +956,40 @@ class ContraPayViewModel(
             statusText = "Saving Excel template..."
         )
         viewModelScope.launch {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.example.data.StatementExporter.writeRecurringTemplateToUri(appContext, uri)
+            try {
+                val result = kotlinx.coroutines.withTimeout(15_000L) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.StatementExporter.writeRecurringTemplateToUri(appContext, uri)
+                    }
+                }
+                result
+                    .onSuccess {
+                        _templateImportState.value = _templateImportState.value.copy(
+                            isLoading = false,
+                            errorText = null,
+                            statusText = "Excel template saved! Edit in Excel/Sheets, then tap Upload Template File."
+                        )
+                        _toastMessage.value = "Excel template saved to device"
+                    }
+                    .onFailure { err ->
+                        _templateImportState.value = _templateImportState.value.copy(
+                            isLoading = false,
+                            statusText = null,
+                            errorText = err.localizedMessage ?: "Could not save Excel template"
+                        )
+                    }
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
+                _templateImportState.value = _templateImportState.value.copy(
+                    isLoading = false,
+                    statusText = null,
+                    errorText = if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                        "Timed out saving Excel template. Please try again."
+                    } else {
+                        t.localizedMessage ?: "Could not save Excel template"
+                    }
+                )
             }
-            result
-                .onSuccess {
-                    _templateImportState.value = _templateImportState.value.copy(
-                        isLoading = false,
-                        errorText = null,
-                        statusText = "Excel template saved! Edit in Excel/Sheets, then tap Upload Template File."
-                    )
-                    _toastMessage.value = "Excel template saved to device"
-                }
-                .onFailure { err ->
-                    _templateImportState.value = _templateImportState.value.copy(
-                        isLoading = false,
-                        statusText = null,
-                        errorText = err.localizedMessage ?: "Could not save Excel template"
-                    )
-                }
         }
     }
 
@@ -954,25 +1001,40 @@ class ContraPayViewModel(
             statusText = "Saving CSV template..."
         )
         viewModelScope.launch {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.example.data.StatementExporter.writeRecurringTemplateCsvToUri(appContext, uri)
+            try {
+                val result = kotlinx.coroutines.withTimeout(15_000L) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.StatementExporter.writeRecurringTemplateCsvToUri(appContext, uri)
+                    }
+                }
+                result
+                    .onSuccess {
+                        _templateImportState.value = _templateImportState.value.copy(
+                            isLoading = false,
+                            errorText = null,
+                            statusText = "CSV template saved! Edit in any text/sheet app, then tap Upload Template File."
+                        )
+                        _toastMessage.value = "CSV template saved to device"
+                    }
+                    .onFailure { err ->
+                        _templateImportState.value = _templateImportState.value.copy(
+                            isLoading = false,
+                            statusText = null,
+                            errorText = err.localizedMessage ?: "Could not save CSV template"
+                        )
+                    }
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
+                _templateImportState.value = _templateImportState.value.copy(
+                    isLoading = false,
+                    statusText = null,
+                    errorText = if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                        "Timed out saving CSV template. Please try again."
+                    } else {
+                        t.localizedMessage ?: "Could not save CSV template"
+                    }
+                )
             }
-            result
-                .onSuccess {
-                    _templateImportState.value = _templateImportState.value.copy(
-                        isLoading = false,
-                        errorText = null,
-                        statusText = "CSV template saved! Edit in any text/sheet app, then tap Upload Template File."
-                    )
-                    _toastMessage.value = "CSV template saved to device"
-                }
-                .onFailure { err ->
-                    _templateImportState.value = _templateImportState.value.copy(
-                        isLoading = false,
-                        statusText = null,
-                        errorText = err.localizedMessage ?: "Could not save CSV template"
-                    )
-                }
         }
     }
 
@@ -1200,14 +1262,18 @@ class ContraPayViewModel(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val feedbackHistory: StateFlow<List<UserFeedback>> = syncRestartTrigger
-        .flatMapLatest {
-            repository.observeFeedback(currentUserId)
+    val feedbackHistory: StateFlow<List<UserFeedback>> = combine(
+        syncRestartTrigger,
+        _listenersActive
+    ) { _, active -> active }
+        .flatMapLatest { active ->
+            if (!active) kotlinx.coroutines.flow.emptyFlow()
+            else repository.observeFeedback(currentUserId)
                 .catch { emit(emptyList()) }
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(0L),
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 15_000L, replayExpirationMillis = Long.MAX_VALUE),
             initialValue = emptyList()
         )
 
