@@ -94,6 +94,18 @@ object AppUpdateManager {
 
     val bundledVersionHistory: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "1.8.0",
+            releaseDate = "Dec 2026",
+            title = "Smart Monthly Budget Planner, Archive Backups, Account Recovery & Reliable App Updates",
+            highlights = listOf(
+                "Upgraded Monthly Budget Planner: copy existing budgets or recurring bills as a clean reference (never copying paid details), adjust amounts inline, and mark Mandatory vs Optional expenses.",
+                "Auto-Archive Before Clear Data: every personal ledger reset automatically saves a cloud archive snapshot you can inspect and restore anytime.",
+                "Added Delete Account with Member User ID preservation & archived data recovery when signing back in.",
+                "Improved App Update checker with rate-limit fallback and moved Admin Login strictly to the Sign-In page."
+            ),
+            releaseUrl = RELEASES_PAGE_URL
+        ),
+        AppReleaseNote(
             versionName = "1.7.0",
             releaseDate = "Dec 2026",
             title = "Charts & Trends, Online Purchase, Bill Attachment, By Person, Home Hub & FAQ/Feedback",
@@ -225,74 +237,145 @@ object AppUpdateManager {
 
     fun openVerifiedUpdateUrl(context: Context, url: String): Result<Unit> = runCatching {
         val safeUrl = if (isVerifiedContraPayUrl(url)) url.trim() else RELEASES_PAGE_URL
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+        val uri = Uri.parse(safeUrl)
+        val browsableIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        try {
+            context.startActivity(browsableIntent)
+        } catch (_: Exception) {
+            val plainIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(plainIntent)
+            } catch (_: Exception) {
+                val chooser = Intent.createChooser(plainIntent, "Open ContraPay Update").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
+        }
     }
 
     suspend fun checkForUpdates(
         currentVersion: String = currentInstalledVersion()
     ): UpdateCheckState = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        try {
-            val remoteReleases = fetchGitHubReleases()
-            val merged = mergeReleaseHistories(remoteReleases, bundledVersionHistory)
+        var hadNetworkFailure = false
+        val collectedRemote = mutableListOf<AppReleaseNote>()
 
-            val newestRemote = remoteReleases.maxWithOrNull { x, y ->
-                compareVersions(x.versionName, y.versionName)
+        // 1. Try official GitHub Releases API (gracefully tolerates 403 rate-limit / 404 private repo)
+        runCatching { fetchGitHubReleases() }
+            .onSuccess { collectedRemote.addAll(it) }
+            .onFailure { err ->
+                if (err is java.io.IOException) hadNetworkFailure = true
             }
 
-            if (newestRemote != null && compareVersions(newestRemote.versionName, currentVersion) > 0) {
-                return@withContext UpdateCheckState.UpdateAvailable(
-                    currentVersion = currentVersion,
-                    latestRelease = newestRemote,
-                    history = merged,
-                    checkedAtMillis = now
-                )
-            }
+        // 2. Fallback: zero-rate-limit GitHub latest release redirect (never hits the 60/hr API cap)
+        if (collectedRemote.isEmpty()) {
+            runCatching { fetchLatestReleaseViaRedirect() }
+                .onSuccess { latest ->
+                    if (latest != null) collectedRemote.add(latest)
+                    hadNetworkFailure = false
+                }
+                .onFailure { err ->
+                    if (err is java.io.IOException) hadNetworkFailure = true
+                }
+        }
 
-            if (newestRemote != null) {
-                return@withContext UpdateCheckState.UpToDate(
-                    currentVersion = currentVersion,
-                    latestVersion = newestRemote.normalizedVersion,
-                    history = merged,
-                    checkedAtMillis = now,
-                    detailNote = "You are running the latest version of ContraPay."
-                )
-            }
+        // 3. Fallback: check git tags if a version tag exists without a formal GitHub Release
+        if (collectedRemote.isEmpty()) {
+            runCatching { fetchGitHubTags() }
+                .onSuccess { tags ->
+                    collectedRemote.addAll(tags)
+                    if (tags.isNotEmpty()) hadNetworkFailure = false
+                }
+                .onFailure { err ->
+                    if (err is java.io.IOException) hadNetworkFailure = true
+                }
+        }
 
-            // Fallback: check git tags if a version tag was pushed without a formal release
-            val tags = fetchGitHubTags()
-            val newestTag = tags.maxWithOrNull { x, y ->
-                compareVersions(x.versionName, y.versionName)
-            }
-            val mergedWithTags = mergeReleaseHistories(tags, bundledVersionHistory)
+        val merged = mergeReleaseHistories(collectedRemote, bundledVersionHistory)
+        val newestRemote = collectedRemote.maxWithOrNull { x, y ->
+            compareVersions(x.versionName, y.versionName)
+        }
 
-            if (newestTag != null && compareVersions(newestTag.versionName, currentVersion) > 0) {
-                return@withContext UpdateCheckState.UpdateAvailable(
-                    currentVersion = currentVersion,
-                    latestRelease = newestTag,
-                    history = mergedWithTags,
-                    checkedAtMillis = now
-                )
-            }
-
-            UpdateCheckState.UpToDate(
+        if (newestRemote != null && compareVersions(newestRemote.versionName, currentVersion) > 0) {
+            return@withContext UpdateCheckState.UpdateAvailable(
                 currentVersion = currentVersion,
-                latestVersion = normalizeVersion(currentVersion),
-                history = mergedWithTags,
-                checkedAtMillis = now,
-                detailNote = "You are running the latest version of ContraPay."
+                latestRelease = newestRemote,
+                history = merged,
+                checkedAtMillis = now
             )
-        } catch (_: Exception) {
-            UpdateCheckState.Error(
-                message = "Could not check for updates right now. Please check your internet connection and try again.",
+        }
+
+        if (newestRemote != null) {
+            return@withContext UpdateCheckState.UpToDate(
+                currentVersion = currentVersion,
+                latestVersion = newestRemote.normalizedVersion,
+                history = merged,
+                checkedAtMillis = now,
+                detailNote = "You are running the latest version of ContraPay (v${normalizeVersion(currentVersion)})."
+            )
+        }
+
+        if (hadNetworkFailure) {
+            return@withContext UpdateCheckState.Error(
+                message = "Could not reach the update server. Check your internet connection and tap Check for Updates Now.",
                 currentVersion = currentVersion,
                 history = bundledVersionHistory,
                 checkedAtMillis = now
             )
+        }
+
+        // Network succeeded cleanly; no newer release published yet beyond the installed version
+        UpdateCheckState.UpToDate(
+            currentVersion = currentVersion,
+            latestVersion = normalizeVersion(currentVersion),
+            history = merged,
+            checkedAtMillis = now,
+            detailNote = "You are running the latest available version of ContraPay (v${normalizeVersion(currentVersion)})."
+        )
+    }
+
+    /**
+     * Zero-rate-limit fallback: calls /releases/latest without following redirects.
+     * GitHub responds with 302 Location: .../releases/tag/vX.Y.Z when a public release exists.
+     */
+    private fun fetchLatestReleaseViaRedirect(): AppReleaseNote? {
+        val conn = (URL("$RELEASES_PAGE_URL/latest").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("User-Agent", "ContraPay-Android/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location").orEmpty().trim()
+            if (code in 300..399 && location.contains("/releases/tag/")) {
+                val tag = location.substringAfterLast("/releases/tag/").substringBefore("?").trim()
+                if (tag.isNotBlank() && tag.any { it.isDigit() }) {
+                    val safeUrl = if (isVerifiedContraPayUrl(location)) location else "$REPO_BASE_URL/releases/tag/$tag"
+                    AppReleaseNote(
+                        versionName = normalizeVersion(tag),
+                        releaseDate = "Latest Release",
+                        title = "ContraPay $tag",
+                        highlights = listOf("Latest official release $tag ready to download."),
+                        releaseUrl = safeUrl,
+                        apkDownloadUrl = null,
+                        isFromRemote = true
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } finally {
+            conn.disconnect()
         }
     }
 

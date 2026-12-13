@@ -104,18 +104,12 @@ fun BillsBudgetsScreen(
         weekKey: String?,
         dueDayOfMonth: Int?,
         reminderEnabled: Boolean,
-        reminderDaysBefore: Int
+        reminderDaysBefore: Int,
+        mandatory: Boolean
     ) -> Unit,
-    onCopyMonthlyBudgets: (
-        sourceMonthKey: String,
+    onSavePlannedMonthlyBudgets: (
         targetMonthKey: String,
-        selectedCategories: Set<String>?,
-        overwriteExisting: Boolean
-    ) -> Unit,
-    onCopySpendAsMonthlyBudgets: (
-        sourceMonthKey: String,
-        targetMonthKey: String,
-        categoryAmountsPaise: Map<LedgerCategory, Long>,
+        items: List<PlannedMonthlyBudgetItem>,
         overwriteExisting: Boolean
     ) -> Unit,
     onAddExpenseForBudget: (MonthlyBudget) -> Unit,
@@ -357,9 +351,9 @@ fun BillsBudgetsScreen(
                         }
                     }
                     val copyButtonLabel = when {
-                        prevMonthBudgetCount > 0 -> "Copy Last Month Budget ($previousMonthKey → $selectedMonthKey • $prevMonthBudgetCount)"
-                        repullSourceMonth != null -> "Copy Budget ($repullSourceMonth → $selectedMonthKey)"
-                        else -> "Copy Last Month Budget ($previousMonthKey → $selectedMonthKey)"
+                        prevMonthBudgetCount > 0 -> "Plan / Copy Last Month Budget ($previousMonthKey → $selectedMonthKey • $prevMonthBudgetCount)"
+                        repullSourceMonth != null -> "Plan / Copy Budget ($repullSourceMonth → $selectedMonthKey)"
+                        else -> "Plan Monthly Budget from Reference ($selectedMonthKey)"
                     }
                     OutlinedButton(
                         onClick = { showCopyBudgetDialog = true },
@@ -370,6 +364,49 @@ fun BillsBudgetsScreen(
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(copyButtonLabel)
+                    }
+
+                    // Mandatory vs Optional monthly budget totals bar
+                    if (filteredBudgets.isNotEmpty()) {
+                        val mandatoryTotal = filteredBudgets.filter { it.budget.mandatory }.sumOf { it.budget.limitPaise }
+                        val optionalTotal = filteredBudgets.filter { !it.budget.mandatory }.sumOf { it.budget.limitPaise }
+                        val spentTotal = filteredBudgets.sumOf { it.spentPaise }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text("Mandatory", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = ContraPaiseEngine.formatInr(mandatoryTotal),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("Optional", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = ContraPaiseEngine.formatInr(optionalTotal),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Spent ($selectedMonthKey)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = ContraPaiseEngine.formatInr(spentTotal),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                        color = tokens.receivableAccent
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -921,8 +958,8 @@ fun BillsBudgetsScreen(
                 showBudgetDialog = false
                 editingBudget = null
             },
-            onSave = { id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays ->
-                onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays)
+            onSave = { id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays, mandatory ->
+                onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays, mandatory)
                 showBudgetDialog = false
                 editingBudget = null
             }
@@ -933,14 +970,10 @@ fun BillsBudgetsScreen(
         CopyMonthlyBudgetDialog(
             targetMonthKey = selectedMonthKey,
             allBudgets = data.budgets.map { it.budget },
-            allEntries = data.entries,
+            recurringBills = data.bills,
             onDismiss = { showCopyBudgetDialog = false },
-            onCopyBudgets = { src, dst, selectedCats, overwrite ->
-                onCopyMonthlyBudgets(src, dst, selectedCats, overwrite)
-                showCopyBudgetDialog = false
-            },
-            onCopyFromSpend = { src, dst, amountsMap, overwrite ->
-                onCopySpendAsMonthlyBudgets(src, dst, amountsMap, overwrite)
+            onSavePlannedBudgets = { dst, items, overwrite ->
+                onSavePlannedMonthlyBudgets(dst, items, overwrite)
                 showCopyBudgetDialog = false
             },
             onSwitchToMonth = { target ->
@@ -1188,7 +1221,16 @@ private fun BudgetProgressCard(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(item.budget.displayTitle, style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(item.budget.displayTitle, style = MaterialTheme.typography.titleSmall)
+                        SemanticStatusPill(
+                            label = if (item.budget.mandatory) "Mandatory" else "Optional",
+                            tone = if (item.budget.mandatory) BadgeTone.CONTRA else BadgeTone.NEUTRAL
+                        )
+                    }
                     Text(
                         text = subtitlePeriod,
                         style = MaterialTheme.typography.bodySmall,

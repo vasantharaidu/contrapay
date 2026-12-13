@@ -15,6 +15,12 @@
           "enum": ["FRIENDLY", "POLITE_FORMAL", "CASUAL_TAMIL", "DIRECT_PRO", "WARM_FAMILY", "MINIMAL"],
           "description": "Local template AI Copy Persona."
         },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "DEACTIVATED"],
+          "description": "Soft-deactivation status keeping the Member User ID (uid) and archives intact when account is deleted."
+        },
+        "deactivatedAtMillis": { "type": "integer", "description": "Optional epoch milliseconds when the account was soft-deactivated." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
@@ -122,6 +128,7 @@
         "dueDayOfMonth": { "type": "integer", "description": "Optional payment due day of month (1..31) for budgeted item reminders." },
         "reminderEnabled": { "type": "boolean", "description": "Optional flag enabling due-date reminders on or before the due date." },
         "reminderDaysBefore": { "type": "integer", "description": "Optional number of days before due date to remind (0..14)." },
+        "mandatory": { "type": "boolean", "description": "Whether this budgeted category is mandatory (essential) or optional for the month." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
@@ -274,6 +281,40 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
       "required": ["adminUid", "adminEmail", "passcodeSalt", "passcodeHash", "updatedAt"]
+    },
+    "DataArchiveSnapshot": {
+      "title": "DataArchiveSnapshot",
+      "description": "Cloud backup snapshot saved automatically before clearing data or deleting an account (or manually), enabling users to inspect and restore records later under their preserved Member User ID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "memberUid": { "type": "string", "description": "Preserved Member User ID matching userId." },
+        "reason": { "type": "string", "enum": ["CLEAR_DATA", "ACCOUNT_DELETED", "MANUAL_BACKUP"], "description": "Why this archive snapshot was created." },
+        "label": { "type": "string", "description": "Human-readable archive title (1..100 chars)." },
+        "entriesCount": { "type": "integer", "description": "Count of archived ledger entries." },
+        "budgetsCount": { "type": "integer", "description": "Count of archived budgets." },
+        "billsCount": { "type": "integer", "description": "Count of archived recurring bills." },
+        "contactsCount": { "type": "integer", "description": "Count of archived contacts." },
+        "walletsCount": { "type": "integer", "description": "Count of archived wallets." },
+        "totalBalancePaise": { "type": "integer", "description": "Total net wallet balance in Long paise at archive time." },
+        "payloadJson": { "type": "string", "description": "Serialized JSON snapshot of wallets, contacts, entries, budgets, and bills (<= 750KB)." },
+        "restoredAtMillis": { "type": "integer", "description": "Optional epoch milliseconds when this archive was last restored." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "memberUid",
+        "reason",
+        "label",
+        "entriesCount",
+        "budgetsCount",
+        "billsCount",
+        "contactsCount",
+        "walletsCount",
+        "totalBalancePaise",
+        "payloadJson",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -304,6 +345,10 @@
     "/users/{userId}/feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/UserFeedback" },
       "description": "User-submitted ratings, feature requests, and feedback entries."
+    },
+    "/users/{userId}/archives/{archiveId}": {
+      "schema": { "$ref": "#/entities/DataArchiveSnapshot" },
+      "description": "Private user cloud archive snapshots stored before clearing data or deleting an account so returning users can inspect and restore data."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/SharedGroup" },

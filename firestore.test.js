@@ -877,6 +877,138 @@ test("13. Budget & Bill due-date reminders: valid dueDay/reminder settings succe
   );
 });
 
+test("14. MonthlyBudget mandatory priority flag and UserProfile soft-deactivation/reactivation succeed; invalid values fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  const budgetRef = aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("2026-12_DINING");
+  await assertSucceeds(
+    budgetRef.set({
+      userId: ALICE_UID,
+      category: "DINING",
+      limitPaise: 300000,
+      alertThresholdPct: 80,
+      monthKey: "2026-12",
+      budgetPeriod: "MONTHLY",
+      occasionType: "NONE",
+      mandatory: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    budgetRef.update({
+      limitPaise: 250000,
+      mandatory: true,
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    budgetRef.update({
+      mandatory: "yes",
+      updatedAt: pastDate(),
+    })
+  );
+
+  const userRef = aliceDb.collection("users").doc(ALICE_UID);
+  await assertSucceeds(
+    userRef.set({
+      userId: ALICE_UID,
+      displayName: "Vasanth",
+      language: "EN",
+      persona: "FRIENDLY",
+      accountStatus: "ACTIVE",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    userRef.update({
+      accountStatus: "DEACTIVATED",
+      deactivatedAtMillis: Date.now(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    userRef.update({
+      accountStatus: "ACTIVE",
+      deactivatedAtMillis: null,
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    userRef.update({
+      accountStatus: "BANNED",
+      updatedAt: pastDate(),
+    })
+  );
+});
+
+test("15. User Archives: owner create/list/restore-timestamp/delete succeed; payload tamper and cross-user access fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate();
+
+  const archiveRef = aliceDb.collection("users").doc(ALICE_UID).collection("archives").doc("arch_1");
+  const samplePayload = JSON.stringify({ v: 1, wallets: [], contacts: [], entries: [], budgets: [], bills: [] });
+
+  await assertSucceeds(
+    archiveRef.set({
+      userId: ALICE_UID,
+      memberUid: ALICE_UID,
+      reason: "CLEAR_DATA",
+      label: "Before Clear Data - 13 Dec 2026",
+      entriesCount: 12,
+      budgetsCount: 4,
+      billsCount: 3,
+      contactsCount: 2,
+      walletsCount: 3,
+      totalBalancePaise: 1500000,
+      payloadJson: samplePayload,
+      createdAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("archives").get());
+  await assertSucceeds(archiveRef.get());
+
+  await assertSucceeds(
+    archiveRef.update({
+      restoredAtMillis: Date.now(),
+    })
+  );
+
+  await assertFails(
+    archiveRef.update({
+      payloadJson: "{}",
+      restoredAtMillis: Date.now(),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("archives").doc("arch_bad_reason").set({
+      userId: ALICE_UID,
+      memberUid: ALICE_UID,
+      reason: "HACKED",
+      label: "Bad Archive",
+      entriesCount: 0,
+      budgetsCount: 0,
+      billsCount: 0,
+      contactsCount: 0,
+      walletsCount: 0,
+      totalBalancePaise: 0,
+      payloadJson: "{}",
+      createdAt: created,
+    })
+  );
+
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("archives").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("archives").doc("arch_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("archives").doc("arch_1").delete());
+
+  await assertSucceeds(archiveRef.delete());
+});
+
 
 
 

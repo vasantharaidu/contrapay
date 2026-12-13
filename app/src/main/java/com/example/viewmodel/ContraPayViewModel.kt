@@ -218,10 +218,10 @@ class ContraPayViewModel(
                         val spent = when (b.budgetPeriodEnum) {
                             BudgetPeriod.MONTHLY -> debitEntries
                                 .filter { entry ->
-                                    entry.budgetId == b.id ||
-                                        ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
-                                            monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
-                                            entry.category == b.category)
+                                    monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
+                                        (entry.budgetId == b.id ||
+                                            ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
+                                                entry.category == b.category))
                                 }
                                 .sumOf { it.amountPaise }
                             BudgetPeriod.WEEKLY -> {
@@ -381,13 +381,82 @@ class ContraPayViewModel(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val archives: StateFlow<List<com.example.data.DataArchiveSnapshot>> = syncRestartTrigger
+        .flatMapLatest {
+            repository.observeArchives(currentUserId)
+                .catch { emit(emptyList()) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(0L),
+            initialValue = emptyList()
+        )
+
     fun clearAllDataAndStartFresh() {
         viewModelScope.launch {
             repository.clearAllUserDataAndStartFresh(currentUserId)
                 .onSuccess {
-                    _toastMessage.value = "All data cleared — fresh ₹0.00 ledger ready"
+                    _toastMessage.value = "Backup archive saved & ledger reset to ₹0.00 — restore anytime in Archives"
                 }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to clear data" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to archive and clear data" }
+        }
+    }
+
+    fun createManualArchiveBackup() {
+        viewModelScope.launch {
+            repository.createArchiveSnapshot(currentUserId, com.example.data.ArchiveReason.MANUAL_BACKUP)
+                .onSuccess {
+                    _toastMessage.value = "Backup snapshot saved to cloud archives"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not save backup archive" }
+        }
+    }
+
+    fun restoreArchive(archive: com.example.data.DataArchiveSnapshot) {
+        viewModelScope.launch {
+            repository.restoreArchiveSnapshot(currentUserId, archive)
+                .onSuccess { summary ->
+                    _toastMessage.value = "Restored ${summary.entriesRestored} entries, ${summary.budgetsRestored} budgets & ${summary.billsRestored} bills"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not restore archive" }
+        }
+    }
+
+    fun deleteArchive(archiveId: String) {
+        viewModelScope.launch {
+            repository.deleteArchiveSnapshot(currentUserId, archiveId)
+                .onSuccess { _toastMessage.value = "Archive snapshot deleted" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not delete archive" }
+        }
+    }
+
+    fun deactivateAccountWithArchive(onArchivedAndDeactivated: () -> Unit) {
+        viewModelScope.launch {
+            repository.deactivateAccountWithArchive(currentUserId)
+                .onSuccess {
+                    _toastMessage.value = "Account deactivated & data archived under your Member ID"
+                    onArchivedAndDeactivated()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not deactivate account" }
+        }
+    }
+
+    fun reactivateAccount(archiveToRestore: com.example.data.DataArchiveSnapshot? = null) {
+        viewModelScope.launch {
+            if (archiveToRestore != null) {
+                repository.restoreArchiveSnapshot(currentUserId, archiveToRestore)
+                    .onSuccess { summary ->
+                        _toastMessage.value = "Welcome back! Restored ${summary.entriesRestored} entries & ${summary.budgetsRestored} budgets"
+                    }
+                    .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not restore archive" }
+            } else {
+                repository.reactivateAccount(currentUserId)
+                    .onSuccess {
+                        _toastMessage.value = "Account reactivated — your archives stay available in Settings"
+                    }
+                    .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not reactivate account" }
+            }
         }
     }
 
@@ -561,7 +630,8 @@ class ContraPayViewModel(
         weekKey: String? = null,
         dueDayOfMonth: Int? = null,
         reminderEnabled: Boolean = false,
-        reminderDaysBefore: Int = 2
+        reminderDaysBefore: Int = 2,
+        mandatory: Boolean = true
     ) {
         viewModelScope.launch {
             repository.upsertBudget(
@@ -577,7 +647,8 @@ class ContraPayViewModel(
                 weekKey = weekKey,
                 dueDayOfMonth = dueDayOfMonth,
                 reminderEnabled = reminderEnabled,
-                reminderDaysBefore = reminderDaysBefore
+                reminderDaysBefore = reminderDaysBefore,
+                mandatory = mandatory
             )
                 .onSuccess {
                     val label = title?.takeIf { it.isNotBlank() } ?: category.displayName
@@ -588,62 +659,31 @@ class ContraPayViewModel(
         }
     }
 
-    fun copyMonthlyBudgets(
-        sourceMonthKey: String,
+    fun savePlannedMonthlyBudgets(
         targetMonthKey: String,
-        selectedCategories: Set<String>? = null,
+        items: List<com.example.ui.screens.PlannedMonthlyBudgetItem>,
         overwriteExisting: Boolean = false
     ) {
         viewModelScope.launch {
-            repository.copyMonthlyBudgetsToMonth(
+            repository.savePlannedMonthlyBudgets(
                 userId = currentUserId,
-                sourceMonthKey = sourceMonthKey,
                 targetMonthKey = targetMonthKey,
-                selectedCategories = selectedCategories,
+                items = items,
                 overwriteExisting = overwriteExisting
             )
                 .onSuccess { summary ->
                     val parts = buildList {
-                        if (summary.createdCount > 0) add("${summary.createdCount} copied")
-                        if (summary.updatedCount > 0) add("${summary.updatedCount} updated")
-                        if (summary.skippedCount > 0) add("${summary.skippedCount} already existed")
-                    }
-                    _toastMessage.value = if (summary.createdCount == 0 && summary.updatedCount == 0) {
-                        "All selected budgets for $targetMonthKey already exist (enable overwrite to update limits)"
-                    } else {
-                        "Budgets ($sourceMonthKey → $targetMonthKey): ${parts.joinToString(" • ")}"
-                    }
-                }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to copy budgets" }
-        }
-    }
-
-    fun copySpendAsMonthlyBudgets(
-        sourceMonthKey: String,
-        targetMonthKey: String,
-        categoryAmountsPaise: Map<LedgerCategory, Long>,
-        overwriteExisting: Boolean = false
-    ) {
-        viewModelScope.launch {
-            repository.createBudgetsFromMonthlySpend(
-                userId = currentUserId,
-                targetMonthKey = targetMonthKey,
-                categoryAmountsPaise = categoryAmountsPaise,
-                overwriteExisting = overwriteExisting
-            )
-                .onSuccess { summary ->
-                    val parts = buildList {
-                        if (summary.createdCount > 0) add("${summary.createdCount} created")
+                        if (summary.createdCount > 0) add("${summary.createdCount} added")
                         if (summary.updatedCount > 0) add("${summary.updatedCount} updated")
                         if (summary.skippedCount > 0) add("${summary.skippedCount} skipped")
                     }
                     _toastMessage.value = if (summary.createdCount == 0 && summary.updatedCount == 0) {
-                        "Budgets for $targetMonthKey already exist for those categories"
+                        "All selected budgets for $targetMonthKey already exist (turn on update to overwrite)"
                     } else {
-                        "Copied $sourceMonthKey spend as $targetMonthKey budgets: ${parts.joinToString(" • ")}"
+                        "Budgets for $targetMonthKey ready (₹0 spent): ${parts.joinToString(" • ")}"
                     }
                 }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to create budgets from last month spend" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save planned monthly budgets" }
         }
     }
 

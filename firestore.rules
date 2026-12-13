@@ -79,6 +79,8 @@ service cloud.firestore {
         (!('upiId' in data) || data.upiId == null || (data.upiId is string && data.upiId.size() <= 80)) &&
         data.language is string && data.language in ['EN', 'TA', 'TANGLISH'] &&
         data.persona is string && data.persona in ['FRIENDLY', 'POLITE_FORMAL', 'CASUAL_TAMIL', 'DIRECT_PRO', 'WARM_FAMILY', 'MINIMAL'] &&
+        (!('accountStatus' in data) || data.accountStatus == null || (data.accountStatus is string && data.accountStatus in ['ACTIVE', 'DEACTIVATED'])) &&
+        (!('deactivatedAtMillis' in data) || data.deactivatedAtMillis == null || (data.deactivatedAtMillis is int && data.deactivatedAtMillis >= 0)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -138,6 +140,7 @@ service cloud.firestore {
         (!('dueDayOfMonth' in data) || data.dueDayOfMonth == null || (data.dueDayOfMonth is int && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 31)) &&
         (!('reminderEnabled' in data) || data.reminderEnabled == null || data.reminderEnabled is bool) &&
         (!('reminderDaysBefore' in data) || data.reminderDaysBefore == null || (data.reminderDaysBefore is int && data.reminderDaysBefore >= 0 && data.reminderDaysBefore <= 14)) &&
+        (!('mandatory' in data) || data.mandatory == null || data.mandatory is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -168,6 +171,22 @@ service cloud.firestore {
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
         data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 30 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidArchive(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.memberUid is string && data.memberUid == userId &&
+        data.reason is string && data.reason in ['CLEAR_DATA', 'ACCOUNT_DELETED', 'MANUAL_BACKUP'] &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 100 &&
+        data.entriesCount is int && data.entriesCount >= 0 && data.entriesCount <= 100000 &&
+        data.budgetsCount is int && data.budgetsCount >= 0 && data.budgetsCount <= 10000 &&
+        data.billsCount is int && data.billsCount >= 0 && data.billsCount <= 10000 &&
+        data.contactsCount is int && data.contactsCount >= 0 && data.contactsCount <= 10000 &&
+        data.walletsCount is int && data.walletsCount >= 0 && data.walletsCount <= 1000 &&
+        data.totalBalancePaise is int && data.totalBalancePaise >= -100000000000 && data.totalBalancePaise <= 100000000000 &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 750000 &&
+        (!('restoredAtMillis' in data) || data.restoredAtMillis == null || (data.restoredAtMillis is int && data.restoredAtMillis > 0)) &&
         isValidTimestamp(data.createdAt);
     }
 
@@ -239,7 +258,7 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'displayName', 'language', 'persona', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'phone', 'upiId', 'language', 'persona', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'phone', 'upiId', 'language', 'persona', 'accountStatus', 'deactivatedAtMillis', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming(), userId);
 
       allow update: if isOwner(userId) &&
@@ -247,7 +266,7 @@ service cloud.firestore {
         isValidUserProfile(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'upiId', 'language', 'persona', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'upiId', 'language', 'persona', 'accountStatus', 'deactivatedAtMillis', 'updatedAt']);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
@@ -348,7 +367,7 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'userId', 'category', 'limitPaise', 'alertThresholdPct', 'monthKey',
             'title', 'budgetPeriod', 'occasionType', 'weekKey',
-            'dueDayOfMonth', 'reminderEnabled', 'reminderDaysBefore',
+            'dueDayOfMonth', 'reminderEnabled', 'reminderDaysBefore', 'mandatory',
             'createdAt', 'updatedAt'
           ]) &&
           isValidBudget(incoming(), userId);
@@ -360,7 +379,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'limitPaise', 'alertThresholdPct', 'title', 'budgetPeriod', 'occasionType', 'weekKey',
-            'dueDayOfMonth', 'reminderEnabled', 'reminderDaysBefore',
+            'dueDayOfMonth', 'reminderEnabled', 'reminderDaysBefore', 'mandatory',
             'updatedAt'
           ]);
 
@@ -418,6 +437,36 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(feedbackId);
+      }
+
+      match /archives/{archiveId} {
+        allow get: if isOwner(userId) && isValidId(archiveId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(archiveId) &&
+          incoming().keys().hasAll([
+            'userId', 'memberUid', 'reason', 'label',
+            'entriesCount', 'budgetsCount', 'billsCount', 'contactsCount', 'walletsCount',
+            'totalBalancePaise', 'payloadJson', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'memberUid', 'reason', 'label',
+            'entriesCount', 'budgetsCount', 'billsCount', 'contactsCount', 'walletsCount',
+            'totalBalancePaise', 'payloadJson', 'restoredAtMillis', 'createdAt'
+          ]) &&
+          isValidArchive(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(archiveId) &&
+          isValidArchive(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().payloadJson == existing().payloadJson &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['restoredAtMillis']);
+
+        allow delete: if isOwner(userId) && isValidId(archiveId);
       }
     }
 

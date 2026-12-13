@@ -73,7 +73,8 @@ fun BudgetEditorDialog(
         weekKey: String?,
         dueDayOfMonth: Int?,
         reminderEnabled: Boolean,
-        reminderDaysBefore: Int
+        reminderDaysBefore: Int,
+        mandatory: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -141,6 +142,9 @@ fun BudgetEditorDialog(
     }
     var reminderDaysBefore by remember(existingBudget?.id) {
         mutableIntStateOf((existingBudget?.reminderDaysBefore ?: 2).coerceIn(0, 14))
+    }
+    var isMandatory by remember(existingBudget?.id) {
+        mutableStateOf(existingBudget?.mandatory ?: true)
     }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -272,6 +276,30 @@ fun BudgetEditorDialog(
                     valueRange = 50f..95f
                 )
 
+                // Mandatory vs Optional Expense Priority Toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Priority:",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    FilterChip(
+                        selected = isMandatory,
+                        onClick = { isMandatory = true },
+                        label = { Text("Mandatory") },
+                        modifier = Modifier.testTag("budget_priority_mandatory")
+                    )
+                    FilterChip(
+                        selected = !isMandatory,
+                        onClick = { isMandatory = false },
+                        label = { Text("Optional") },
+                        modifier = Modifier.testTag("budget_priority_optional")
+                    )
+                }
+
                 // Due-Date Payment Reminder Section
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -377,7 +405,8 @@ fun BudgetEditorDialog(
                             if (period == BudgetPeriod.WEEKLY) (existingBudget?.weekKey ?: currentWeek) else null,
                             if (reminderEnabled) parsedDueDay else parsedDueDay?.takeIf { it in 1..31 },
                             reminderEnabled,
-                            reminderDaysBefore
+                            reminderDaysBefore,
+                            isMandatory
                         )
                     }
                 },

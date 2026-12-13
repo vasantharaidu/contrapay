@@ -23,7 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteForever
@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TableChart
@@ -88,21 +89,24 @@ enum class ProfileSubScreen {
     ANALYTICS_CHARTS,
     THEME_STUDIO,
     STATEMENTS,
+    ARCHIVES,
     APP_UPDATE,
     CRASH_DIAGNOSIS,
     HELP,
-    FEEDBACK,
-    ADMIN_CONSOLE
+    FEEDBACK
 }
 
 @Composable
 fun ProfileScreen(
     data: ContraDashboardData,
+    memberUserId: String,
     userEmail: String?,
+    archivesCount: Int,
     onSaveProfile: (name: String, phone: String?, upiId: String?, lang: AppLanguage, persona: CopyPersona) -> Unit,
     onOpenSubScreen: (ProfileSubScreen) -> Unit,
     onOpenInvite: () -> Unit,
     onClearAllData: () -> Unit,
+    onDeleteAccount: () -> Unit,
     onSignOut: () -> Unit,
     updateAvailableVersion: String? = null,
     autoUpdateEnabled: Boolean = true,
@@ -113,6 +117,7 @@ fun ProfileScreen(
     val displayName = profile?.displayName?.ifBlank { "ContraPay User" } ?: "ContraPay User"
     var showEditProfile by remember { mutableStateOf(false) }
     var showClearDataConfirm by remember { mutableStateOf(false) }
+    var showDeleteAccountConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -156,6 +161,11 @@ fun ProfileScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Text(
+                                text = "Member ID: $memberUserId",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         IconButton(
                             onClick = { showEditProfile = true },
@@ -277,26 +287,42 @@ fun ProfileScreen(
             )
         }
 
+        item(key = "menu_archives") {
+            ProfileMenuCard(
+                icon = Icons.Default.Archive,
+                title = "Archived Data & Restore",
+                subtitle = if (archivesCount > 0) {
+                    "$archivesCount saved backup snapshot(s) ready to view or restore anytime"
+                } else {
+                    "Auto-saved before Clear Data or Delete Account, or save a manual backup"
+                },
+                badge = if (archivesCount > 0) "$archivesCount Saved" else "Vault",
+                badgeTone = if (archivesCount > 0) BadgeTone.RECEIVABLE else BadgeTone.NEUTRAL,
+                onClick = { onOpenSubScreen(ProfileSubScreen.ARCHIVES) },
+                testTag = "menu_archives"
+            )
+        }
+
         item(key = "menu_clear_all_data") {
             ProfileMenuCard(
                 icon = Icons.Default.DeleteForever,
                 title = "Clear All Data & Start Fresh",
-                subtitle = "Reset entries, budgets, recurring bills, contacts & wallet balances to ₹0.00",
-                badge = "Reset",
+                subtitle = "Saves an automatic cloud archive first, then resets active ledger to ₹0.00",
+                badge = "Archive + Reset",
                 onClick = { showClearDataConfirm = true },
                 testTag = "menu_clear_all_data"
             )
         }
 
-        item(key = "menu_admin_portal") {
+        item(key = "menu_delete_account") {
             ProfileMenuCard(
-                icon = Icons.Default.AdminPanelSettings,
-                title = "Admin Login",
-                subtitle = "Restricted administrator console for repository data, releases & diagnostics",
-                badge = "Admin",
-                badgeTone = BadgeTone.CONTRA,
-                onClick = { onOpenSubScreen(ProfileSubScreen.ADMIN_CONSOLE) },
-                testTag = "menu_admin_portal"
+                icon = Icons.Default.PersonRemove,
+                title = "Delete Account",
+                subtitle = "Archives your data & keeps your Member User ID so you can return & restore later",
+                badge = "Deactivate",
+                badgeTone = BadgeTone.OWED,
+                onClick = { showDeleteAccountConfirm = true },
+                testTag = "menu_delete_account"
             )
         }
 
@@ -339,10 +365,10 @@ fun ProfileScreen(
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text("Clear All Data & Start Fresh?") },
+            title = { Text("Archive & Clear All Data?") },
             text = {
                 Text(
-                    text = "This will permanently delete all your personal ledger entries (${data.entries.size}), budgets (${data.budgets.size}), recurring bills (${data.bills.size}), contacts (${data.contacts.size}), and reset your starter wallets to ₹0.00.\n\nYour Google account and shared group history remain safe.",
+                    text = "Before clearing, ContraPay will automatically store a cloud Archive Snapshot of your current entries (${data.entries.size}), budgets (${data.budgets.size}), recurring bills (${data.bills.size}), contacts (${data.contacts.size}), and wallets.\n\nThen your active ledger resets to ₹0.00. You can view or restore your archived details anytime from Archived Data & Restore.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -358,11 +384,51 @@ fun ProfileScreen(
                     ),
                     modifier = Modifier.testTag("confirm_clear_all_data_button")
                 ) {
-                    Text("Clear & Start Fresh")
+                    Text("Archive & Start Fresh")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearDataConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showDeleteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountConfirm = false },
+            icon = {
+                Icon(
+                    Icons.Default.PersonRemove,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete Account?") },
+            text = {
+                Text(
+                    text = "Your Member User ID ($memberUserId) will be preserved, and a complete archive of your entries (${data.entries.size}), budgets (${data.budgets.size}), bills (${data.bills.size}), contacts (${data.contacts.size}), and wallets will be saved before deactivating your account and signing you out.\n\nIf you decide to use ContraPay again later with this Google account, you will keep your Member ID and can view or restore all archived data.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountConfirm = false
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_account_button")
+                ) {
+                    Text("Archive & Delete Account")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAccountConfirm = false }) {
                     Text("Cancel")
                 }
             }

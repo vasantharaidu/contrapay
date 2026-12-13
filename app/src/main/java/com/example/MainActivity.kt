@@ -74,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.AccountStatus
 import com.example.data.AppUpdateManager
 import com.example.data.BudgetReminderHelper
 import com.example.data.CarryForwardPreferences
@@ -92,9 +93,11 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.ContraCard
 import com.example.ui.components.localizedTabLabel
+import com.example.ui.screens.AccountReactivationScreen
 import com.example.ui.screens.AdminConsoleScreen
 import com.example.ui.screens.AnalyticsChartsScreen
 import com.example.ui.screens.AppUpdateSubScreen
+import com.example.ui.screens.ArchivesSubScreen
 import com.example.ui.screens.BillsBudgetsScreen
 import com.example.ui.screens.ContraScreen
 import com.example.ui.screens.CrashDiagnosisSubScreen
@@ -428,6 +431,7 @@ private fun AuthenticatedContraPayShell(
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
     val selectedGroupExpenses by viewModel.selectedGroupExpenses.collectAsStateWithLifecycle()
     val feedbackHistory by viewModel.feedbackHistory.collectAsStateWithLifecycle()
+    val archives by viewModel.archives.collectAsStateWithLifecycle()
     val templateImportState by viewModel.templateImportState.collectAsStateWithLifecycle()
 
     // Ensure a fresh sign-in session never remains stuck on a stale error from a prior session
@@ -609,6 +613,17 @@ private fun AuthenticatedContraPayShell(
                         activeSubScreen = ProfileSubScreen.NONE
                     }
                 }
+                ProfileSubScreen.ARCHIVES -> ArchivesSubScreen(
+                    memberUserId = currentUserId,
+                    archives = archives,
+                    onCreateBackupNow = { viewModel.createManualArchiveBackup() },
+                    onRestoreArchive = { archive ->
+                        viewModel.restoreArchive(archive)
+                        activeSubScreen = ProfileSubScreen.NONE
+                    },
+                    onDeleteArchive = { archiveId -> viewModel.deleteArchive(archiveId) },
+                    onBack = { activeSubScreen = ProfileSubScreen.NONE }
+                )
                 ProfileSubScreen.APP_UPDATE -> AppUpdateSubScreen(
                     updateState = updateCheckState,
                     updatePrefs = updatePrefs,
@@ -649,17 +664,36 @@ private fun AuthenticatedContraPayShell(
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { activeSubScreen = ProfileSubScreen.NONE }
                 )
-                ProfileSubScreen.ADMIN_CONSOLE -> AdminConsoleScreen(
-                    updateState = updateCheckState,
-                    onCheckUpdatesNow = { triggerUpdateCheck(false) },
-                    dashboardData = (dashboardUiState as? UiState.Success)?.data,
-                    feedbackHistory = feedbackHistory,
-                    isStandaloneAuthEntry = false,
-                    onShowMessage = { viewModel.showMessage(it) },
-                    onBack = { activeSubScreen = ProfileSubScreen.NONE }
-                )
                 ProfileSubScreen.NONE -> Unit
             }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+            )
+        }
+        return
+    }
+
+    // If user previously deleted/deactivated their account and just signed back in with the same Member User ID,
+    // present Welcome Back screen with immediate access to view or restore their archived data!
+    val loadedProfile = (dashboardUiState as? UiState.Success)?.data?.profile
+    if (loadedProfile?.accountStatusEnum == AccountStatus.DEACTIVATED) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(tokens.backgroundGradient))
+        ) {
+            AccountReactivationScreen(
+                memberUserId = currentUserId,
+                displayName = loadedProfile.displayName.ifBlank { userDisplayName },
+                deactivatedAtMillis = loadedProfile.deactivatedAtMillis,
+                archives = archives,
+                onReactivateWithRestore = { archive -> viewModel.reactivateAccount(archive) },
+                onReactivateFresh = { viewModel.reactivateAccount(null) },
+                onSignOut = onRequestSignOut
+            )
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
@@ -874,7 +908,7 @@ private fun AuthenticatedContraPayShell(
                                 )
                                 2 -> BillsBudgetsScreen(
                                     data = data,
-                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays ->
+                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays, mandatory ->
                                         viewModel.upsertBudget(
                                             budgetId = id,
                                             category = cat,
@@ -887,14 +921,12 @@ private fun AuthenticatedContraPayShell(
                                             weekKey = wKey,
                                             dueDayOfMonth = dueDay,
                                             reminderEnabled = remEnabled,
-                                            reminderDaysBefore = remDays
+                                            reminderDaysBefore = remDays,
+                                            mandatory = mandatory
                                         )
                                     },
-                                    onCopyMonthlyBudgets = { src, dst, selectedCats, overwrite ->
-                                        viewModel.copyMonthlyBudgets(src, dst, selectedCats, overwrite)
-                                    },
-                                    onCopySpendAsMonthlyBudgets = { src, dst, amountsMap, overwrite ->
-                                        viewModel.copySpendAsMonthlyBudgets(src, dst, amountsMap, overwrite)
+                                    onSavePlannedMonthlyBudgets = { dst, items, overwrite ->
+                                        viewModel.savePlannedMonthlyBudgets(dst, items, overwrite)
                                     },
                                     onAddExpenseForBudget = { budget ->
                                         editingEntry = null
@@ -943,13 +975,20 @@ private fun AuthenticatedContraPayShell(
                                 )
                                 else -> ProfileScreen(
                                     data = data,
+                                    memberUserId = currentUserId,
                                     userEmail = userEmail,
+                                    archivesCount = archives.size,
                                     onSaveProfile = { name, phone, upi, lang, persona ->
                                         viewModel.saveProfile(name, phone, upi, lang, persona)
                                     },
                                     onOpenSubScreen = { activeSubScreen = it },
                                     onOpenInvite = { showAppInviteDialog = true },
                                     onClearAllData = { viewModel.clearAllDataAndStartFresh() },
+                                    onDeleteAccount = {
+                                        viewModel.deactivateAccountWithArchive {
+                                            onRequestSignOut()
+                                        }
+                                    },
                                     onSignOut = onRequestSignOut,
                                     updateAvailableVersion = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease?.normalizedVersion,
                                     autoUpdateEnabled = updatePrefs.autoCheckOnLaunch

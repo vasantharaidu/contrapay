@@ -186,6 +186,27 @@ enum class OccasionType(val displayName: String, val defaultTitle: String) {
     }
 }
 
+enum class AccountStatus(val displayName: String) {
+    ACTIVE("Active"),
+    DEACTIVATED("Deactivated");
+
+    companion object {
+        fun fromRaw(raw: String?): AccountStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
+enum class ArchiveReason(val displayName: String) {
+    CLEAR_DATA("Before Clear Data"),
+    ACCOUNT_DELETED("Account Deleted"),
+    MANUAL_BACKUP("Manual Backup");
+
+    companion object {
+        fun fromRaw(raw: String?): ArchiveReason =
+            entries.firstOrNull { it.name == raw } ?: CLEAR_DATA
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -196,11 +217,14 @@ data class UserProfile(
     val upiId: String? = null,
     val language: String = AppLanguage.EN.name,
     val persona: String = CopyPersona.FRIENDLY.name,
+    val accountStatus: String = AccountStatus.ACTIVE.name,
+    val deactivatedAtMillis: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val languageEnum: AppLanguage get() = AppLanguage.fromRaw(language)
     val personaEnum: CopyPersona get() = CopyPersona.fromRaw(persona)
+    val accountStatusEnum: AccountStatus get() = AccountStatus.fromRaw(accountStatus)
 }
 
 @Keep
@@ -276,6 +300,7 @@ data class MonthlyBudget(
     val dueDayOfMonth: Int? = null,
     val reminderEnabled: Boolean = false,
     val reminderDaysBefore: Int = 2,
+    val mandatory: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -434,6 +459,27 @@ data class AdminConfig(
     val passcodeHash: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class DataArchiveSnapshot(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val memberUid: String = "",
+    val reason: String = ArchiveReason.CLEAR_DATA.name,
+    val label: String = "",
+    val entriesCount: Int = 0,
+    val budgetsCount: Int = 0,
+    val billsCount: Int = 0,
+    val contactsCount: Int = 0,
+    val walletsCount: Int = 0,
+    val totalBalancePaise: Long = 0L,
+    val payloadJson: String = "",
+    val restoredAtMillis: Long? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val reasonEnum: ArchiveReason get() = ArchiveReason.fromRaw(reason)
+}
 
 internal fun Map<String, Any?>.toFirestorePayload(): Map<String, Any> {
     val result = LinkedHashMap<String, Any>()
