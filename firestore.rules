@@ -42,6 +42,7 @@ service cloud.firestore {
         'FUEL',
         'DINING',
         'EMIS',
+        'ONLINE_SHOPPING',
         'SALARY_INCOME',
         'CONTRA_IOU',
         'OTHER'
@@ -56,6 +57,7 @@ service cloud.firestore {
         'FUEL',
         'DINING',
         'EMIS',
+        'ONLINE_SHOPPING',
         'OTHER'
       ];
     }
@@ -110,6 +112,8 @@ service cloud.firestore {
         (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 240)) &&
         (!('budgetId' in data) || data.budgetId == null || (data.budgetId is string && data.budgetId.size() <= 128)) &&
         (!('budgetTitle' in data) || data.budgetTitle == null || (data.budgetTitle is string && data.budgetTitle.size() <= 80)) &&
+        (!('spentByName' in data) || data.spentByName == null || (data.spentByName is string && data.spentByName.size() <= 60)) &&
+        (!('receiptPath' in data) || data.receiptPath == null || (data.receiptPath is string && data.receiptPath.size() <= 240)) &&
         data.entryDateMillis is int && data.entryDateMillis > 0 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -138,12 +142,22 @@ service cloud.firestore {
         data.walletId is string && isValidId(data.walletId) &&
         data.walletName is string && data.walletName.size() >= 1 && data.walletName.size() <= 50 &&
         (!('payeeUpiId' in data) || data.payeeUpiId == null || (data.payeeUpiId is string && data.payeeUpiId.size() <= 80)) &&
-        data.frequency is string && data.frequency in ['WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'] &&
+        data.frequency is string && data.frequency in ['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'] &&
         (!('lastPaidMonthKey' in data) || data.lastPaidMonthKey == null || (data.lastPaidMonthKey is string && data.lastPaidMonthKey.size() <= 10)) &&
         (!('lastActualPaidPaise' in data) || data.lastActualPaidPaise == null || (data.lastActualPaidPaise is int && data.lastActualPaidPaise > 0 && data.lastActualPaidPaise <= 100000000000)) &&
         data.active is bool &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFeedback(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.category is string && data.category in ['FEATURE', 'BUG', 'UI_UX', 'PERFORMANCE', 'GENERAL'] &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 30 &&
+        isValidTimestamp(data.createdAt);
     }
 
     function isValidAccessToken(token) {
@@ -273,6 +287,7 @@ service cloud.firestore {
             'userId', 'title', 'entryType', 'amountPaise', 'category',
             'walletId', 'walletName', 'contactId', 'contactName',
             'contraDirection', 'settlementStatus', 'note', 'budgetId', 'budgetTitle',
+            'spentByName', 'receiptPath',
             'entryDateMillis', 'createdAt', 'updatedAt'
           ]) &&
           isValidLedgerEntry(incoming(), userId);
@@ -295,6 +310,7 @@ service cloud.firestore {
                 'title', 'entryType', 'amountPaise', 'category',
                 'walletId', 'walletName', 'contactId', 'contactName',
                 'contraDirection', 'settlementStatus', 'note', 'budgetId', 'budgetTitle',
+                'spentByName', 'receiptPath',
                 'entryDateMillis', 'updatedAt'
               ])
             )
@@ -363,6 +379,20 @@ service cloud.firestore {
           );
 
         allow delete: if isOwner(userId) && isValidId(billId);
+      }
+
+      match /feedback/{feedbackId} {
+        allow get: if isOwner(userId) && isValidId(feedbackId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(feedbackId) &&
+          incoming().keys().hasAll(['userId', 'category', 'rating', 'subject', 'message', 'appVersion', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'category', 'rating', 'subject', 'message', 'appVersion', 'createdAt']) &&
+          isValidFeedback(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(feedbackId);
       }
     }
 

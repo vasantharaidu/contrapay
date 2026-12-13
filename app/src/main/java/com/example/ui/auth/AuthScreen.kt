@@ -29,10 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -321,30 +326,82 @@ fun AuthScreen(
                 }
             }
 
+            // Interactive Step-by-Step Instructions While Signing Up
+            var selectedGuideStep by remember { mutableIntStateOf(0) }
+            val signupSteps = remember {
+                listOf(
+                    Triple(
+                        "1. Sign In",
+                        Icons.Default.Security,
+                        "Tap 'Sign in with Google' below. ContraPay automatically creates your private encrypted cloud ledger and 4 starter wallets (Bank, Cash, UPI, Credit Card)."
+                    ),
+                    Triple(
+                        "2. Budgets",
+                        Icons.Default.CalendarMonth,
+                        "Set Monthly, Weekly, Daily (e.g. Newspaper with Spent & Remaining), or Occasion budgets (Marriage, Trip, Festival) — or repull last month with zero duplicates."
+                    ),
+                    Triple(
+                        "3. Scan Bills",
+                        Icons.Default.QrCodeScanner,
+                        "Scan UPI QR codes or paper bills to auto-fill expenses, attach receipt photos, track Online Purchases (Amazon/Flipkart), and tag who spent it."
+                    ),
+                    Triple(
+                        "4. Insights",
+                        Icons.Default.BarChart,
+                        "View Monthly & Yearly spending trend charts, compare who spent more or less in each budget, settle Contra IOUs via UPI, and export Excel reports."
+                    )
+                )
+            }
+
             Surface(
                 shape = RoundedCornerShape(tokens.cornerRadius),
                 color = tokens.cardSurface,
                 border = BorderStroke(tokens.borderWidth, tokens.cardBorder),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("signup_instructions_card")
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Text(
+                        text = "How to Get Started (Quick Guide)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        signupSteps.forEachIndexed { idx, (label, _, _) ->
+                            FilterChip(
+                                selected = selectedGuideStep == idx,
+                                onClick = { selectedGuideStep = idx },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("signup_guide_step_$idx")
+                            )
+                        }
+                    }
+                    val (stepTitle, stepIcon, stepBody) = signupSteps[selectedGuideStep]
+                    AuthFeatureRow(
+                        icon = stepIcon,
+                        title = stepTitle,
+                        subtitle = stepBody
+                    )
                     AuthFeatureRow(
                         icon = Icons.Default.AccountBalanceWallet,
-                        title = "Paise-Exact INR Cashbook",
-                        subtitle = "Pure Long paise math across Bank, Cash, UPI & Cards"
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Default.CompareArrows,
-                        title = "One-Tap Contra Net-Off",
-                        subtitle = "Auto-offset mutual IOUs & settle only the net remainder"
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Default.Security,
-                        title = "Verified Settlement States",
-                        subtitle = "UPI deep links, +91 WhatsApp nudges & offline cloud sync"
+                        title = "Paise-Exact INR Cashbook & Contra Net-Off",
+                        subtitle = "Pure Long paise math, English / Tamil / Tanglish support, 10 themes, plus full FAQ & Feedback right inside Home."
                     )
                 }
             }

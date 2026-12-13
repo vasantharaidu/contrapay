@@ -574,3 +574,158 @@ test("8. Budgets support MONTHLY, WEEKLY, and OCCASION (Marriage/Trip/Festival) 
     })
   );
 });
+
+test("9. Daily running expenses (e.g. Newspaper) allow DAILY frequency and running spend LedgerEntries", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_daily_newspaper").set({
+      userId: ALICE_UID,
+      title: "Daily Newspaper",
+      category: "OTHER",
+      amountPaise: 30000,
+      dueDayOfMonth: 1,
+      walletId: "w_cash",
+      walletName: "Cash Wallet",
+      frequency: "DAILY",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Daily spend logged as a running debit entry (never locks bill as paid)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_newspaper_day1").set({
+      userId: ALICE_UID,
+      title: "Daily Newspaper",
+      entryType: "DEBIT_SELAVU",
+      amountPaise: 1000,
+      category: "OTHER",
+      walletId: "w_cash",
+      walletName: "Cash Wallet",
+      contraDirection: "NONE",
+      settlementStatus: "SETTLED",
+      budgetId: "daily_bill_daily_newspaper",
+      budgetTitle: "Daily Newspaper",
+      note: "Morning newspaper",
+      entryDateMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});
+
+test("10. Online Purchase category, per-person spentByName, and attached bill receiptPath validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate();
+
+  // Online Purchase budget succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("budget_online_shop").set({
+      userId: ALICE_UID,
+      category: "ONLINE_SHOPPING",
+      limitPaise: 500000,
+      alertThresholdPct: 80,
+      monthKey: "2026-12",
+      budgetPeriod: "MONTHLY",
+      occasionType: "NONE",
+      title: "Online Purchases",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Entry with ONLINE_SHOPPING + spentByName + receiptPath succeeds
+  const entryRef = aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_amazon_1");
+  await assertSucceeds(
+    entryRef.set({
+      userId: ALICE_UID,
+      title: "Amazon Kitchen Mixer",
+      entryType: "DEBIT_SELAVU",
+      amountPaise: 249900,
+      category: "ONLINE_SHOPPING",
+      walletId: "w_upi",
+      walletName: "UPI Wallet",
+      contraDirection: "NONE",
+      settlementStatus: "NONE",
+      spentByName: "Priya",
+      receiptPath: "/data/user/0/com.vasanth.contrapay/files/receipts/receipt_1700000.jpg",
+      entryDateMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Updating spentByName and receiptPath on non-settled entry succeeds
+  await assertSucceeds(
+    entryRef.update({
+      spentByName: "Vasanth",
+      receiptPath: "/data/user/0/com.vasanth.contrapay/files/receipts/receipt_1700001.jpg",
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Oversized spentByName (> 60 chars) must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("entries").doc("entry_bad_person").set({
+      userId: ALICE_UID,
+      title: "Flipkart Order",
+      entryType: "DEBIT_SELAVU",
+      amountPaise: 100000,
+      category: "ONLINE_SHOPPING",
+      walletId: "w_upi",
+      walletName: "UPI Wallet",
+      contraDirection: "NONE",
+      settlementStatus: "NONE",
+      spentByName: "A".repeat(65),
+      entryDateMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});
+
+test("11. UserFeedback: owner create/list/delete succeeds; invalid rating or cross-user read fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate();
+
+  const fbRef = aliceDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_1");
+  await assertSucceeds(
+    fbRef.set({
+      userId: ALICE_UID,
+      category: "FEATURE",
+      rating: 5,
+      subject: "Love the charts and daily expenses!",
+      message: "Daily newspaper tracking with spent and remaining is super helpful.",
+      appVersion: "1.7.0",
+      createdAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("feedback").get());
+
+  // Cross-user read denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_1").get());
+
+  // Out-of-bounds rating denied
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_bad").set({
+      userId: ALICE_UID,
+      category: "BUG",
+      rating: 6,
+      subject: "Bad rating",
+      message: "Should fail",
+      appVersion: "1.7.0",
+      createdAt: created,
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(fbRef.delete());
+});
+
+
+

@@ -172,6 +172,143 @@ fun RecordRecurringPaymentDialog(
 }
 
 /**
+ * Dialog for logging an individual spend against a DAILY running expense (e.g. Newspaper, Tea, Daily Milk).
+ * Never marks the expense as "Paid" — updates running Spent and Remaining amounts live.
+ */
+@Composable
+fun LogDailyExpenseDialog(
+    bill: RecurringBill,
+    spentSoFarPaise: Long,
+    monthKey: String,
+    onDismiss: () -> Unit,
+    onConfirm: (spendPaise: Long, note: String?) -> Unit
+) {
+    val tokens = LocalContraSurfaceTokens.current
+    var amountInput by remember(bill.id) { mutableStateOf("") }
+    var noteInput by remember(bill.id) { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val parsedSpendPaise = remember(amountInput) { ContraPaiseEngine.parseInrToPaise(amountInput) }
+    val currentRemaining = bill.amountPaise - spentSoFarPaise
+    val projectedSpent = spentSoFarPaise + (parsedSpendPaise ?: 0L)
+    val projectedRemaining = bill.amountPaise - projectedSpent
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Log Daily Spend: ${bill.title}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Daily running expense ($monthKey) • Wallet: ${bill.walletName}\nThis adds to your monthly spent total without marking the item paid.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("Budget", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = ContraPaiseEngine.formatInr(bill.amountPaise),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Spent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = ContraPaiseEngine.formatInr(spentSoFarPaise),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = if (currentRemaining >= 0L) "Remaining" else "Over by",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = ContraPaiseEngine.formatInr(kotlin.math.abs(currentRemaining)),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                color = if (currentRemaining >= 0L) tokens.receivableAccent else tokens.owedAccent
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = {
+                        amountInput = it
+                        error = null
+                    },
+                    label = { Text("Today's Spend Amount (INR)") },
+                    placeholder = { Text("e.g. 10") },
+                    prefix = { Text("₹") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_spend_amount_input")
+                )
+                OutlinedTextField(
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    label = { Text("Note (optional)") },
+                    placeholder = { Text("e.g. Morning newspaper") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (parsedSpendPaise != null && parsedSpendPaise > 0L) {
+                    val previewText = if (projectedRemaining >= 0L) {
+                        "After this spend: Spent ${ContraPaiseEngine.formatInr(projectedSpent)} • Remaining ${ContraPaiseEngine.formatInr(projectedRemaining)}"
+                    } else {
+                        "After this spend: Spent ${ContraPaiseEngine.formatInr(projectedSpent)} • Over budget by ${ContraPaiseEngine.formatInr(-projectedRemaining)}"
+                    }
+                    Text(
+                        text = previewText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                        color = if (projectedRemaining >= 0L) tokens.receivableAccent else tokens.owedAccent
+                    )
+                }
+                if (error != null) {
+                    Text(
+                        text = error!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val spend = ContraPaiseEngine.parseInrToPaise(amountInput)
+                    if (spend == null || spend <= 0L) {
+                        error = "Enter a valid positive INR amount"
+                    } else {
+                        onConfirm(spend, noteInput.trim().takeIf { it.isNotEmpty() })
+                    }
+                },
+                modifier = Modifier.testTag("confirm_daily_spend_button")
+            ) {
+                Text("Add Spend")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/**
  * Zero-permission Excel (.xlsx), CSV (.csv), and Notepad (.txt / direct paste) importer
  * for loading recurring expenses in bulk with live preview and selective import.
  */
@@ -403,10 +540,10 @@ fun ImportRecurringBillsDialog(
                             val checked = selectedFlags.getOrElse(index) { false }
                             val match = matchStatuses.getOrElse(index) { ImportMatchStatus.NEW }
                             val existing = existingByKey[normBillKey(row.title, row.frequency)]
-                            val schedule = if (row.frequency == BillFrequency.WEEKLY) {
-                                "Weekly • Every ${BillFrequency.weekdayShortLabel(row.dueDay)}"
-                            } else {
-                                "${row.frequency.displayName} • Day ${row.dueDay}"
+                            val schedule = when (row.frequency) {
+                                BillFrequency.DAILY -> "Daily • Running Spend"
+                                BillFrequency.WEEKLY -> "Weekly • Every ${BillFrequency.weekdayShortLabel(row.dueDay)}"
+                                else -> "${row.frequency.displayName} • Day ${row.dueDay}"
                             }
                             val (statusBadge, statusColor) = when (match) {
                                 ImportMatchStatus.NEW -> "New" to tokens.receivableAccent

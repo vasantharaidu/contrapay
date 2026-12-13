@@ -230,8 +230,13 @@ object ExcelWorkbookExporter {
 
         val totalWalletsClosingPaise = data.wallets.sumOf { it.liveBalancePaise }
         val totalRecurringBudget = data.bills.filter { it.active }.sumOf { it.amountPaise }
-        val totalRecurringActual = data.bills.filter { it.active && it.lastActualPaidPaise != null }
-            .sumOf { it.lastActualPaidPaise ?: 0L }
+        val totalRecurringActual = data.bills.filter { it.active }.sumOf { bill ->
+            if (bill.frequencyEnum == BillFrequency.DAILY) {
+                data.dailyBillSpentPaise[bill.id] ?: 0L
+            } else {
+                bill.lastActualPaidPaise ?: 0L
+            }
+        }
 
         // Section 1: Executive Reconciliation KPIs
         val sec1Row = rows.size + 1
@@ -466,7 +471,14 @@ object ExcelWorkbookExporter {
                     XCell.Text(entry.settlementStatusEnum.enLabel, txt),
                     XCell.Paise(creditPaise, if (creditPaise > 0L) ST_INR_POS else if (alt) ST_INR_ALT else ST_INR),
                     XCell.Paise(debitPaise, if (debitPaise > 0L) ST_INR_NEG else if (alt) ST_INR_ALT else ST_INR),
-                    XCell.Text(entry.note ?: "", txt)
+                    XCell.Text(
+                        buildList {
+                            entry.spentByName?.takeIf { it.isNotBlank() }?.let { add("Spent by: $it") }
+                            if (!entry.receiptPath.isNullOrBlank()) add("Bill attached")
+                            entry.note?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }.joinToString(" | "),
+                        txt
+                    )
                 )
             )
         }
@@ -535,7 +547,10 @@ object ExcelWorkbookExporter {
         )
 
         val monthSpentByCategory = filteredEntries
-            .filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU && it.budgetId.isNullOrBlank() }
+            .filter {
+                it.entryTypeEnum == EntryType.DEBIT_SELAVU &&
+                    (it.budgetId.isNullOrBlank() || it.budgetId.startsWith("daily_"))
+            }
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amountPaise } }
 
@@ -596,21 +611,21 @@ object ExcelWorkbookExporter {
 
         rows += XRow(listOf(XCell.Text("", ST_NORMAL)))
 
-        // Part B: Recurring Payments (Weekly + Monthly) Budget vs Actual Paid
+        // Part B: Recurring Payments (Daily Running, Weekly & Monthly) Budget vs Spent / Remaining
         val secB = rows.size + 1
-        rows += sectionRow("B. RECURRING PAYMENTS (WEEKLY & MONTHLY) — BUDGET VS ACTUAL PAID", 9)
+        rows += sectionRow("B. RECURRING EXPENSES (DAILY RUNNING, WEEKLY & MONTHLY) — BUDGET VS SPENT & REMAINING", 9)
         merges += "A$secB:I$secB"
 
         rows += XRow(
             listOf(
-                XCell.Text("Recurring Bill", ST_HEADER),
+                XCell.Text("Recurring Item", ST_HEADER),
                 XCell.Text("Category", ST_HEADER),
                 XCell.Text("Frequency", ST_HEADER),
                 XCell.Text("Schedule", ST_HEADER),
                 XCell.Text("Budgeted (₹)", ST_HEADER),
-                XCell.Text("Actual Paid (₹)", ST_HEADER),
-                XCell.Text("Variance (₹)", ST_HEADER),
-                XCell.Text("Last Paid Cycle", ST_HEADER),
+                XCell.Text("Spent / Paid (₹)", ST_HEADER),
+                XCell.Text("Remaining (₹)", ST_HEADER),
+                XCell.Text("Cycle", ST_HEADER),
                 XCell.Text("Status", ST_HEADER)
             ),
             heightPt = 22
@@ -622,24 +637,32 @@ object ExcelWorkbookExporter {
             val alt = idx % 2 == 1
             val txt = if (alt) ST_DATA_ALT else ST_DATA
             val inr = if (alt) ST_INR_ALT else ST_INR
+            val isDaily = bill.frequencyEnum == BillFrequency.DAILY
             val isWeekly = bill.frequencyEnum == BillFrequency.WEEKLY
             val expectedCycle = if (isWeekly) currentWeek else data.currentMonthKey
-            val paidNow = bill.lastPaidMonthKey == expectedCycle
-            val schedule = if (isWeekly) {
-                "Every ${BillFrequency.weekdayShortLabel(bill.dueDayOfMonth)}"
-            } else {
-                "Day ${bill.dueDayOfMonth}"
+            val paidNow = !isDaily && bill.lastPaidMonthKey == expectedCycle
+            val schedule = when (bill.frequencyEnum) {
+                BillFrequency.DAILY -> "Daily (Running)"
+                BillFrequency.WEEKLY -> "Every ${BillFrequency.weekdayShortLabel(bill.dueDayOfMonth)}"
+                else -> "Day ${bill.dueDayOfMonth}"
             }
-            val actualPaid = bill.lastActualPaidPaise ?: if (paidNow) bill.amountPaise else 0L
-            val variance = if (actualPaid > 0L) bill.amountPaise - actualPaid else 0L
+            val actualPaid = if (isDaily) {
+                data.dailyBillSpentPaise[bill.id] ?: 0L
+            } else {
+                bill.lastActualPaidPaise ?: if (paidNow) bill.amountPaise else 0L
+            }
+            val remaining = bill.amountPaise - actualPaid
             val r = rows.size + 1
             val status = when {
                 !bill.active -> "PAUSED"
-                paidNow && variance < 0L -> "PAID (OVER BUDGET)"
-                paidNow && variance > 0L -> "PAID (UNDER BUDGET)"
+                isDaily && remaining < 0L -> "DAILY (OVER BUDGET)"
+                isDaily -> "DAILY RUNNING"
+                paidNow && remaining < 0L -> "PAID (OVER BUDGET)"
+                paidNow && remaining > 0L -> "PAID (UNDER BUDGET)"
                 paidNow -> "PAID (ON BUDGET)"
                 else -> "PENDING"
             }
+            val cycleDisplay = if (isDaily) data.currentMonthKey else (bill.lastPaidMonthKey ?: "Not paid yet")
             rows += XRow(
                 listOf(
                     XCell.Text(bill.title, txt),
@@ -648,8 +671,8 @@ object ExcelWorkbookExporter {
                     XCell.Text(schedule, txt),
                     XCell.Paise(bill.amountPaise, inr),
                     XCell.Paise(actualPaid, inr),
-                    if (actualPaid > 0L) XCell.Formula("E$r-F$r", if (variance >= 0L) ST_INR_POS else ST_INR_NEG) else XCell.Paise(0L, inr),
-                    XCell.Text(bill.lastPaidMonthKey ?: "Not paid yet", txt),
+                    XCell.Formula("E$r-F$r", if (remaining >= 0L) ST_INR_POS else ST_INR_NEG),
+                    XCell.Text(cycleDisplay, txt),
                     XCell.Text(status, txt)
                 )
             )

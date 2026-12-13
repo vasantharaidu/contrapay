@@ -60,7 +60,7 @@
         "amountPaise": { "type": "integer", "description": "Positive Long paise amount (> 0)." },
         "category": {
           "type": "string",
-          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "SALARY_INCOME", "CONTRA_IOU", "OTHER"],
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "ONLINE_SHOPPING", "SALARY_INCOME", "CONTRA_IOU", "OTHER"],
           "description": "Ledger category."
         },
         "walletId": { "type": "string", "description": "Associated account wallet ID." },
@@ -80,6 +80,8 @@
         "note": { "type": "string", "description": "Optional entry note (0..240 chars)." },
         "budgetId": { "type": "string", "description": "Optional Occasion/Event budget ID linked to this expense." },
         "budgetTitle": { "type": "string", "description": "Optional denormalized Occasion/Event budget title." },
+        "spentByName": { "type": "string", "description": "Optional name of the person in the budget/household who made this spend (0..60 chars)." },
+        "receiptPath": { "type": "string", "description": "Optional local app-private file path of scanned/attached bill receipt photo (0..240 chars)." },
         "entryDateMillis": { "type": "integer", "description": "Epoch milliseconds of the transaction date." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
@@ -107,7 +109,7 @@
         "userId": { "type": "string", "description": "Owner UID." },
         "category": {
           "type": "string",
-          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "OTHER"],
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "ONLINE_SHOPPING", "OTHER"],
           "description": "Budget category."
         },
         "limitPaise": { "type": "integer", "description": "Budget limit in positive Long paise." },
@@ -131,7 +133,7 @@
         "title": { "type": "string", "description": "Bill title (1..80 chars)." },
         "category": {
           "type": "string",
-          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "OTHER"],
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "ONLINE_SHOPPING", "OTHER"],
           "description": "Bill category."
         },
         "amountPaise": { "type": "integer", "description": "Bill amount in positive Long paise." },
@@ -139,7 +141,7 @@
         "walletId": { "type": "string", "description": "Default wallet ID." },
         "walletName": { "type": "string", "description": "Default wallet name." },
         "payeeUpiId": { "type": "string", "description": "Optional payee UPI ID." },
-        "frequency": { "type": "string", "enum": ["WEEKLY", "MONTHLY", "QUARTERLY", "YEARLY"], "description": "Recurrence frequency." },
+        "frequency": { "type": "string", "enum": ["DAILY", "WEEKLY", "MONTHLY", "QUARTERLY", "YEARLY"], "description": "Recurrence frequency (DAILY tracks running spent vs remaining without marking paid)." },
         "lastPaidMonthKey": { "type": "string", "description": "Optional YYYY-MM or YYYY-Www string of last paid cycle." },
         "lastActualPaidPaise": { "type": "integer", "description": "Optional actual amount paid in Long paise for the last paid cycle (compared against budgeted amountPaise)." },
         "active": { "type": "boolean", "description": "Whether the recurring bill is active." },
@@ -208,7 +210,7 @@
         "amountPaise": { "type": "integer", "description": "Positive Long paise amount (> 0)." },
         "category": {
           "type": "string",
-          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "SALARY_INCOME", "CONTRA_IOU", "OTHER"],
+          "enum": ["GROCERIES", "UTILITIES", "BROADBAND_MOBILE", "FUEL", "DINING", "EMIS", "ONLINE_SHOPPING", "SALARY_INCOME", "CONTRA_IOU", "OTHER"],
           "description": "Expense category."
         },
         "paidByUid": { "type": "string", "description": "UID of the member who paid." },
@@ -239,6 +241,21 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserFeedback": {
+      "title": "UserFeedback",
+      "description": "User-submitted app feedback, star rating, bug report, or feature request stored privately under the user's account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "category": { "type": "string", "enum": ["FEATURE", "BUG", "UI_UX", "PERFORMANCE", "GENERAL"], "description": "Feedback category." },
+        "rating": { "type": "integer", "description": "Star rating from 1 to 5." },
+        "subject": { "type": "string", "description": "Short feedback subject (1..100 chars)." },
+        "message": { "type": "string", "description": "Detailed feedback message (1..1000 chars)." },
+        "appVersion": { "type": "string", "description": "App version string when submitted (1..30 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "category", "rating", "subject", "message", "appVersion", "createdAt"]
     }
   },
   "firestore": {
@@ -265,6 +282,10 @@
     "/users/{userId}/bills/{billId}": {
       "schema": { "$ref": "#/entities/RecurringBill" },
       "description": "User's recurring household bills and subscriptions."
+    },
+    "/users/{userId}/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/UserFeedback" },
+      "description": "User-submitted ratings, feature requests, and feedback entries."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/SharedGroup" },

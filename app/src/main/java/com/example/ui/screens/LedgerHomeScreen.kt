@@ -22,8 +22,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -50,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,6 +85,10 @@ fun LedgerHomeScreen(
     onContraSettle: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenScanner: () -> Unit,
+    onOpenCharts: () -> Unit,
+    onOpenBudgets: () -> Unit,
+    onOpenFaq: () -> Unit,
+    onOpenFeedback: () -> Unit,
     onOpenGroups: () -> Unit,
     onOpenInvite: () -> Unit,
     onEditEntry: (LedgerEntry) -> Unit,
@@ -108,7 +117,7 @@ fun LedgerHomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ContraPay",
+                        text = "ContraPay Home",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -124,6 +133,23 @@ fun LedgerHomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenCharts)
+                            .testTag("home_charts_shortcut")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.BarChart,
+                                contentDescription = "Open Spending Charts and Trends",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -190,6 +216,87 @@ fun LedgerHomeScreen(
                     onRecordEntry = onRecordEntry,
                     onContraSettle = onContraSettle
                 )
+            }
+        }
+
+        // App Home Quick Actions Hub (1-Tap access to Charts, Scan Bill, Budgets, FAQ & Feedback)
+        item(key = "home_quick_hub") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HomeQuickActionTile(
+                        icon = Icons.Default.BarChart,
+                        title = "Charts & Trends",
+                        subtitle = "Monthly, Yearly & Person",
+                        onClick = onOpenCharts,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_quick_charts")
+                    )
+                    HomeQuickActionTile(
+                        icon = Icons.Default.QrCodeScanner,
+                        title = "Scan & Attach",
+                        subtitle = "Bill OCR & UPI QR",
+                        onClick = onOpenScanner,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_quick_scan")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HomeQuickActionTile(
+                        icon = Icons.Default.CalendarMonth,
+                        title = "Budgets & Daily",
+                        subtitle = "Spent & Remaining",
+                        onClick = onOpenBudgets,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_quick_budgets")
+                    )
+                    HomeQuickActionTile(
+                        icon = Icons.AutoMirrored.Filled.HelpOutline,
+                        title = "FAQ & Feedback",
+                        subtitle = "Guide, Help & Rate",
+                        onClick = onOpenFaq,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_quick_faq")
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenFeedback)
+                        .testTag("home_quick_feedback_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Feedback,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Have an idea or issue? Tap here to share Feedback",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
@@ -846,3 +953,57 @@ private fun WalletEditorDialog(
         }
     )
 }
+
+@Composable
+private fun HomeQuickActionTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ContraCard(
+        modifier = modifier,
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+

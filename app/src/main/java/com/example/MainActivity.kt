@@ -25,14 +25,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
@@ -83,13 +83,14 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.ContraCard
 import com.example.ui.components.localizedTabLabel
+import com.example.ui.screens.AnalyticsChartsScreen
 import com.example.ui.screens.AppUpdateSubScreen
 import com.example.ui.screens.BillsBudgetsScreen
 import com.example.ui.screens.ContraScreen
 import com.example.ui.screens.CrashDiagnosisSubScreen
 import com.example.ui.screens.FinancialStatementsSubScreen
 import com.example.ui.screens.GroupDetailScreen
-import com.example.ui.screens.HelpSubScreen
+import com.example.ui.screens.HelpFaqFeedbackScreen
 import com.example.ui.screens.InviteShareDialog
 import com.example.ui.screens.LedgerHomeScreen
 import com.example.ui.screens.NewEntrySheet
@@ -184,6 +185,7 @@ private fun AuthenticatedContraPayShell(
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
     val selectedGroupExpenses by viewModel.selectedGroupExpenses.collectAsStateWithLifecycle()
+    val feedbackHistory by viewModel.feedbackHistory.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage) {
@@ -266,6 +268,17 @@ private fun AuthenticatedContraPayShell(
                 .background(Brush.verticalGradient(tokens.backgroundGradient))
         ) {
             when (activeSubScreen) {
+                ProfileSubScreen.ANALYTICS_CHARTS -> {
+                    val data = (dashboardUiState as? UiState.Success)?.data
+                    if (data != null) {
+                        AnalyticsChartsScreen(
+                            data = data,
+                            onBack = { activeSubScreen = ProfileSubScreen.NONE }
+                        )
+                    } else {
+                        activeSubScreen = ProfileSubScreen.NONE
+                    }
+                }
                 ProfileSubScreen.THEME_STUDIO -> ThemeStudioScreen(
                     currentConfig = themeConfig,
                     onBack = { activeSubScreen = ProfileSubScreen.NONE },
@@ -305,7 +318,26 @@ private fun AuthenticatedContraPayShell(
                 ProfileSubScreen.CRASH_DIAGNOSIS -> CrashDiagnosisSubScreen(
                     onBack = { activeSubScreen = ProfileSubScreen.NONE }
                 )
-                ProfileSubScreen.HELP -> HelpSubScreen(
+                ProfileSubScreen.HELP -> HelpFaqFeedbackScreen(
+                    initialTab = 0,
+                    feedbackHistory = feedbackHistory,
+                    userEmail = userEmail,
+                    onSubmitFeedback = { cat, rating, subj, msg ->
+                        viewModel.submitFeedback(cat, rating, subj, msg)
+                    },
+                    onDeleteFeedback = { viewModel.deleteFeedback(it) },
+                    onShowMessage = { viewModel.showMessage(it) },
+                    onBack = { activeSubScreen = ProfileSubScreen.NONE }
+                )
+                ProfileSubScreen.FEEDBACK -> HelpFaqFeedbackScreen(
+                    initialTab = 1,
+                    feedbackHistory = feedbackHistory,
+                    userEmail = userEmail,
+                    onSubmitFeedback = { cat, rating, subj, msg ->
+                        viewModel.submitFeedback(cat, rating, subj, msg)
+                    },
+                    onDeleteFeedback = { viewModel.deleteFeedback(it) },
+                    onShowMessage = { viewModel.showMessage(it) },
                     onBack = { activeSubScreen = ProfileSubScreen.NONE }
                 )
                 ProfileSubScreen.NONE -> Unit
@@ -408,13 +440,13 @@ private fun AuthenticatedContraPayShell(
         val isWideScreen = maxWidth >= 680.dp
 
         val tabIconsFilled = listOf(
-            Icons.Filled.AccountBalanceWallet,
+            Icons.Filled.Home,
             Icons.Filled.CompareArrows,
             Icons.Filled.CalendarMonth,
             Icons.Filled.Person
         )
         val tabIconsOutlined = listOf(
-            Icons.Outlined.AccountBalanceWallet,
+            Icons.Outlined.Home,
             Icons.Outlined.CompareArrows,
             Icons.Outlined.CalendarMonth,
             Icons.Outlined.Person
@@ -461,6 +493,10 @@ private fun AuthenticatedContraPayShell(
                                     onContraSettle = { selectedTab = 1 },
                                     onOpenProfile = { selectedTab = 3 },
                                     onOpenScanner = { showScannerScreen = true },
+                                    onOpenCharts = { activeSubScreen = ProfileSubScreen.ANALYTICS_CHARTS },
+                                    onOpenBudgets = { selectedTab = 2 },
+                                    onOpenFaq = { activeSubScreen = ProfileSubScreen.HELP },
+                                    onOpenFeedback = { activeSubScreen = ProfileSubScreen.FEEDBACK },
                                     onOpenGroups = { selectedTab = 1 },
                                     onOpenInvite = { showAppInviteDialog = true },
                                     onEditEntry = { entry ->
@@ -521,10 +557,14 @@ private fun AuthenticatedContraPayShell(
                                     onMarkBillPaid = { bill, actualPaise ->
                                         viewModel.markBillPaid(bill, actualPaise)
                                     },
+                                    onLogDailySpend = { bill, spendPaise, note ->
+                                        viewModel.logDailyBillSpend(bill, spendPaise, note)
+                                    },
                                     onImportBills = { rows, wallet ->
                                         viewModel.importRecurringBills(rows, wallet)
                                     },
                                     onDeleteBill = { viewModel.deleteBill(it) },
+                                    onOpenCharts = { activeSubScreen = ProfileSubScreen.ANALYTICS_CHARTS },
                                     onShowMessage = { viewModel.showMessage(it) }
                                 )
                                 else -> ProfileScreen(
@@ -663,6 +703,7 @@ private fun AuthenticatedContraPayShell(
             activeBudgets = currentData.budgets.map { it.budget },
             preselectedBudget = preselectedBudget,
             prefilledDraft = scannedDraft,
+            defaultSelfName = currentData.profile?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
             onOpenScanner = {
                 showNewEntrySheet = false
                 showScannerScreen = true
@@ -674,8 +715,24 @@ private fun AuthenticatedContraPayShell(
                 preselectedBudget = null
                 scannedDraft = null
             },
-            onSave = { id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis, budgetId, budgetTitle ->
-                viewModel.saveEntry(id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis, budgetId, budgetTitle)
+            onSave = { id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis, budgetId, budgetTitle, spentByName, receiptPath ->
+                viewModel.saveEntry(
+                    existingEntryId = id,
+                    title = title,
+                    entryType = type,
+                    amountPaise = paise,
+                    category = cat,
+                    wallet = wallet,
+                    contact = contact,
+                    contraDirection = dir,
+                    settlementStatus = status,
+                    note = note,
+                    entryDateMillis = dateMillis,
+                    budgetId = budgetId,
+                    budgetTitle = budgetTitle,
+                    spentByName = spentByName,
+                    receiptPath = receiptPath
+                )
                 showNewEntrySheet = false
                 editingEntry = null
                 preselectedContact = null

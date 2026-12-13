@@ -20,7 +20,8 @@ data class ScannedExpenseDraft(
     val payeeUpiId: String? = null,
     val note: String? = null,
     val source: ScanSource,
-    val rawPreview: String? = null
+    val rawPreview: String? = null,
+    val receiptPath: String? = null
 )
 
 /**
@@ -315,6 +316,9 @@ object ScanExpenseParser {
 
         val lower = text.lowercase()
         return when {
+            listOf("amazon", "flipkart", "myntra", "ajio", "meesho", "nykaa", "tatacliq", "snapdeal", "jiomart", "firstcry", "croma", "online purchase", "online order", "order id", "ecommerce", "e-commerce", "shopping")
+                .any { lower.contains(it) } -> LedgerCategory.ONLINE_SHOPPING
+
             listOf("dmart", "supermarket", "kirana", "grocery", "groceries", "fresh", "vegetable", "fruits", "milk", "bigbasket", "blinkit", "zepto", "instamart", "mart", "provision", "stores")
                 .any { lower.contains(it) } -> LedgerCategory.GROCERIES
 

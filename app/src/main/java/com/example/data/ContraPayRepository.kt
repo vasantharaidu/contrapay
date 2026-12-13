@@ -394,7 +394,9 @@ class ContraPayRepository(
         note: String?,
         entryDateMillis: Long,
         budgetId: String? = null,
-        budgetTitle: String? = null
+        budgetTitle: String? = null,
+        spentByName: String? = null,
+        receiptPath: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.CREATE, "users/$userId/entries") {
         val uid = requireUserId(userId)
         val safeTitle = title.trim().take(100)
@@ -419,6 +421,8 @@ class ContraPayRepository(
                 "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
                 "budgetId" to budgetId?.takeIf { it.isNotBlank() }?.take(128),
                 "budgetTitle" to budgetTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
+                "spentByName" to spentByName?.trim()?.takeIf { it.isNotEmpty() }?.take(60),
+                "receiptPath" to receiptPath?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
                 "entryDateMillis" to entryDateMillis.coerceAtLeast(1L),
                 "createdAt" to serverTimestampValue(),
                 "updatedAt" to serverTimestampValue()
@@ -442,7 +446,9 @@ class ContraPayRepository(
         note: String?,
         entryDateMillis: Long,
         budgetId: String? = null,
-        budgetTitle: String? = null
+        budgetTitle: String? = null,
+        spentByName: String? = null,
+        receiptPath: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "users/$userId/entries/$entryId") {
         val uid = requireUserId(userId)
         require(entryId.isNotBlank()) { "Entry ID required" }
@@ -465,6 +471,8 @@ class ContraPayRepository(
                 "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
                 "budgetId" to budgetId?.takeIf { it.isNotBlank() }?.take(128),
                 "budgetTitle" to budgetTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
+                "spentByName" to spentByName?.trim()?.takeIf { it.isNotEmpty() }?.take(60),
+                "receiptPath" to receiptPath?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
                 "entryDateMillis" to entryDateMillis.coerceAtLeast(1L),
                 "updatedAt" to serverTimestampValue()
             )
@@ -883,6 +891,43 @@ class ContraPayRepository(
             ).toFirestorePayload()
         )
         batch.commit().await()
+    }
+
+    /**
+     * Records a daily running expense (e.g., Newspaper, Daily Milk, Tea) as a real LedgerEntry
+     * linked via budgetId = "daily_${bill.id}". Intentionally does NOT set lastPaidMonthKey
+     * so daily expenses can never be locked as "Paid" and always track Spent vs Remaining.
+     */
+    suspend fun recordDailyExpenseSpend(
+        userId: String,
+        bill: RecurringBill,
+        spendPaise: Long,
+        note: String? = null
+    ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/entries") {
+        val uid = requireUserId(userId)
+        require(spendPaise in 1L..100_000_000_000L) { "Daily spend must be greater than ₹0.00" }
+        val safeNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(240)
+            ?: "Daily running expense (${bill.title})"
+        val entryRef = userDoc(uid).collection("entries").document()
+        entryRef.set(
+            mapOf(
+                "userId" to uid,
+                "title" to bill.title.take(100),
+                "entryType" to EntryType.DEBIT_SELAVU.name,
+                "amountPaise" to spendPaise,
+                "category" to bill.category,
+                "walletId" to bill.walletId,
+                "walletName" to bill.walletName.take(50),
+                "contraDirection" to ContraDirection.NONE.name,
+                "settlementStatus" to SettlementStatus.SETTLED.name,
+                "budgetId" to "daily_${bill.id}".take(128),
+                "budgetTitle" to bill.title.take(80),
+                "note" to safeNote,
+                "entryDateMillis" to System.currentTimeMillis(),
+                "createdAt" to serverTimestampValue(),
+                "updatedAt" to serverTimestampValue()
+            ).toFirestorePayload()
+        ).await()
     }
 
     data class ImportBillsSummary(
@@ -1399,6 +1444,56 @@ class ContraPayRepository(
             )
         ).await()
     }
+
+    fun observeFeedback(userId: String): Flow<List<UserFeedback>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/feedback"
+        emitAll(
+            userDoc(uid).collection("feedback").snapshots()
+                .map { snap ->
+                    snap.toObjects(UserFeedback::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error -> logFlowError(error, OperationType.LIST, path, uid); emit(emptyList()) }
+        )
+    }
+
+    suspend fun submitFeedback(
+        userId: String,
+        category: FeedbackCategory,
+        rating: Int,
+        subject: String,
+        message: String,
+        appVersion: String
+    ): Result<Unit> = runFirestoreWrite(OperationType.CREATE, "users/$userId/feedback") {
+        val uid = requireUserId(userId)
+        val safeSubject = subject.trim().take(100)
+        val safeMessage = message.trim().take(1000)
+        require(safeSubject.isNotEmpty()) { "Please enter a short subject" }
+        require(safeMessage.isNotEmpty()) { "Please enter your feedback message" }
+        val safeRating = rating.coerceIn(1, 5)
+        val safeVersion = appVersion.trim().ifBlank { "1.7.0" }.take(30)
+
+        val ref = userDoc(uid).collection("feedback").document()
+        ref.set(
+            mapOf(
+                "userId" to uid,
+                "category" to category.name,
+                "rating" to safeRating,
+                "subject" to safeSubject,
+                "message" to safeMessage,
+                "appVersion" to safeVersion,
+                "createdAt" to serverTimestampValue()
+            ).toFirestorePayload()
+        ).await()
+    }
+
+    suspend fun deleteFeedback(userId: String, feedbackId: String): Result<Unit> =
+        runFirestoreWrite(OperationType.DELETE, "users/$userId/feedback/$feedbackId") {
+            val uid = requireUserId(userId)
+            require(feedbackId.isNotBlank()) { "Feedback ID required" }
+            userDoc(uid).collection("feedback").document(feedbackId).delete().await()
+        }
 
     private suspend fun runFirestoreWrite(
         op: OperationType,

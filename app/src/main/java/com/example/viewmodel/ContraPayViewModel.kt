@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.AccountWallet
 import com.example.data.AppLanguage
 import com.example.data.BillFrequency
@@ -12,6 +13,7 @@ import com.example.data.ContraDirection
 import com.example.data.ContraPayRepository
 import com.example.data.CopyPersona
 import com.example.data.EntryType
+import com.example.data.FeedbackCategory
 import com.example.data.GroupExpense
 import com.example.data.GroupExpenseKind
 import com.example.data.GroupType
@@ -23,6 +25,7 @@ import com.example.data.RecurringBill
 import com.example.data.SettlementStatus
 import com.example.data.SharedGroup
 import com.example.data.ThemePreferencesStore
+import com.example.data.UserFeedback
 import com.example.data.UserProfile
 import com.example.data.WalletType
 import com.example.domain.ContactContraSummary
@@ -60,6 +63,9 @@ data class CategoryBudgetProgress(
     val budget: MonthlyBudget,
     val spentPaise: Long
 ) {
+    val remainingPaise: Long
+        get() = budget.limitPaise - spentPaise
+
     val percentUsed: Int
         get() = if (budget.limitPaise <= 0L) 0
         else ((spentPaise * 100L) / budget.limitPaise).toInt().coerceAtLeast(0)
@@ -73,6 +79,7 @@ data class ContraDashboardData(
     val entries: List<LedgerEntry>,
     val budgets: List<CategoryBudgetProgress>,
     val bills: List<RecurringBill>,
+    val dailyBillSpentPaise: Map<String, Long>,
     val groups: List<SharedGroup>,
     val archivedGroups: List<SharedGroup>,
     val netPosition: NetPositionSummary,
@@ -172,7 +179,7 @@ class ContraPayViewModel(
                     BudgetPeriod.MONTHLY -> debitEntries
                         .filter { entry ->
                             entry.budgetId == b.id ||
-                                (entry.budgetId.isNullOrBlank() &&
+                                ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
                                     monthFmt.format(Date(entry.entryDateMillis)) == b.monthKey &&
                                     entry.category == b.category)
                         }
@@ -182,7 +189,7 @@ class ContraPayViewModel(
                         debitEntries
                             .filter { entry ->
                                 entry.budgetId == b.id ||
-                                    (entry.budgetId.isNullOrBlank() &&
+                                    ((entry.budgetId.isNullOrBlank() || entry.budgetId.startsWith("daily_")) &&
                                         BillFrequency.weekKeyForMillis(entry.entryDateMillis) == targetWeek &&
                                         entry.category == b.category)
                             }
@@ -199,6 +206,19 @@ class ContraPayViewModel(
             }
             .sortedByDescending { it.percentUsed }
 
+        val dailyBillSpentMap: Map<String, Long> = bills
+            .filter { it.frequencyEnum == BillFrequency.DAILY }
+            .associate { bill ->
+                val tag = "daily_${bill.id}"
+                val spentThisMonth = debitEntries
+                    .filter { entry ->
+                        entry.budgetId == tag &&
+                            monthFmt.format(Date(entry.entryDateMillis)) == currentMonthKey
+                    }
+                    .sumOf { it.amountPaise }
+                bill.id to spentThisMonth
+            }
+
         val activeGroups = allGroups.filter { !it.archived }
         val archivedGroups = allGroups.filter { it.archived }
 
@@ -211,6 +231,7 @@ class ContraPayViewModel(
                 entries = core.entries,
                 budgets = budgetProgress,
                 bills = bills,
+                dailyBillSpentPaise = dailyBillSpentMap,
                 groups = activeGroups,
                 archivedGroups = archivedGroups,
                 netPosition = netPosition,
@@ -362,7 +383,9 @@ class ContraPayViewModel(
         note: String?,
         entryDateMillis: Long,
         budgetId: String? = null,
-        budgetTitle: String? = null
+        budgetTitle: String? = null,
+        spentByName: String? = null,
+        receiptPath: String? = null
     ) {
         viewModelScope.launch {
             val result = if (existingEntryId.isNullOrBlank()) {
@@ -381,7 +404,9 @@ class ContraPayViewModel(
                     note = note,
                     entryDateMillis = entryDateMillis,
                     budgetId = budgetId,
-                    budgetTitle = budgetTitle
+                    budgetTitle = budgetTitle,
+                    spentByName = spentByName,
+                    receiptPath = receiptPath
                 )
             } else {
                 repository.updateEntry(
@@ -400,7 +425,9 @@ class ContraPayViewModel(
                     note = note,
                     entryDateMillis = entryDateMillis,
                     budgetId = budgetId,
-                    budgetTitle = budgetTitle
+                    budgetTitle = budgetTitle,
+                    spentByName = spentByName,
+                    receiptPath = receiptPath
                 )
             }
             result
@@ -545,6 +572,10 @@ class ContraPayViewModel(
     }
 
     fun markBillPaid(bill: RecurringBill, actualPaidPaise: Long = bill.amountPaise) {
+        if (bill.frequencyEnum == BillFrequency.DAILY) {
+            logDailyBillSpend(bill, actualPaidPaise, null)
+            return
+        }
         viewModelScope.launch {
             val cycleKey = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
                 BillFrequency.currentWeekKey()
@@ -557,6 +588,17 @@ class ContraPayViewModel(
                     _toastMessage.value = "${bill.title} paid $paidText ($cycleKey)"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to mark bill paid" }
+        }
+    }
+
+    fun logDailyBillSpend(bill: RecurringBill, spendPaise: Long, note: String?) {
+        viewModelScope.launch {
+            repository.recordDailyExpenseSpend(currentUserId, bill, spendPaise, note)
+                .onSuccess {
+                    val spentText = ContraPaiseEngine.formatInr(spendPaise)
+                    _toastMessage.value = "Logged $spentText toward ${bill.title} (daily running)"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to log daily spend" }
         }
     }
 
@@ -767,6 +809,43 @@ class ContraPayViewModel(
                     _toastMessage.value = "Left '${group.name}' (rejoin anytime with code ${group.inviteCode} to see all logs)"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to leave group" }
+        }
+    }
+
+    val feedbackHistory: StateFlow<List<UserFeedback>> =
+        repository.observeFeedback(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = emptyList()
+            )
+
+    fun submitFeedback(
+        category: FeedbackCategory,
+        rating: Int,
+        subject: String,
+        message: String
+    ) {
+        viewModelScope.launch {
+            repository.submitFeedback(
+                userId = currentUserId,
+                category = category,
+                rating = rating,
+                subject = subject,
+                message = message,
+                appVersion = BuildConfig.VERSION_NAME
+            )
+                .onSuccess { _toastMessage.value = "Thank you! Your feedback has been saved." }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not save feedback" }
+        }
+    }
+
+    fun deleteFeedback(feedbackId: String) {
+        viewModelScope.launch {
+            repository.deleteFeedback(currentUserId, feedbackId)
+                .onSuccess { _toastMessage.value = "Feedback removed" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not delete feedback" }
         }
     }
 

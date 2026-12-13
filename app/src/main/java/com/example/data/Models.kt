@@ -68,6 +68,7 @@ enum class LedgerCategory(val displayName: String, val budgetEligible: Boolean =
     FUEL("Fuel", true),
     DINING("Dining", true),
     EMIS("EMIs", true),
+    ONLINE_SHOPPING("Online Purchase", true),
     SALARY_INCOME("Income / Varavu", false),
     CONTRA_IOU("Contra / IOU", false),
     OTHER("Other", true);
@@ -109,6 +110,7 @@ enum class SettlementStatus(val enLabel: String, val taLabel: String, val tangli
 }
 
 enum class BillFrequency(val displayName: String) {
+    DAILY("Daily"),
     WEEKLY("Weekly"),
     MONTHLY("Monthly"),
     QUARTERLY("Quarterly"),
@@ -246,6 +248,8 @@ data class LedgerEntry(
     val note: String? = null,
     val budgetId: String? = null,
     val budgetTitle: String? = null,
+    val spentByName: String? = null,
+    val receiptPath: String? = null,
     val entryDateMillis: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -385,6 +389,34 @@ data class GroupExpense(
     val expenseKindEnum: GroupExpenseKind get() = GroupExpenseKind.fromRaw(expenseKind)
     val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
     val settlementStatusEnum: SettlementStatus get() = SettlementStatus.fromRaw(settlementStatus)
+}
+
+enum class FeedbackCategory(val displayName: String) {
+    FEATURE("Feature Request"),
+    BUG("Bug Report"),
+    UI_UX("Design / UI"),
+    PERFORMANCE("Performance"),
+    GENERAL("General");
+
+    companion object {
+        fun fromRaw(raw: String?): FeedbackCategory =
+            entries.firstOrNull { it.name == raw } ?: GENERAL
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserFeedback(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val category: String = FeedbackCategory.GENERAL.name,
+    val rating: Int = 5,
+    val subject: String = "",
+    val message: String = "",
+    val appVersion: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val categoryEnum: FeedbackCategory get() = FeedbackCategory.fromRaw(category)
 }
 
 internal fun Map<String, Any?>.toFirestorePayload(): Map<String, Any> {

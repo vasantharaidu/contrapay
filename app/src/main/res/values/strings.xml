@@ -2,9 +2,9 @@
     <string name="app_name">ContraPay</string>
 
     <!-- Navigation Tabs: English / Tamil / Tanglish -->
-    <string name="nav_ledger_en">Ledger</string>
-    <string name="nav_ledger_ta">கணக்கு</string>
-    <string name="nav_ledger_tanglish">Kanakku</string>
+    <string name="nav_ledger_en">Home</string>
+    <string name="nav_ledger_ta">முகப்பு</string>
+    <string name="nav_ledger_tanglish">Home</string>
 
     <string name="nav_contra_en">Contra</string>
     <string name="nav_contra_ta">எதிர்க்கணக்கு</string>

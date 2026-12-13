@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,10 +16,13 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import com.example.data.LedgerCategory
+import com.example.data.ReceiptAttachmentStore
+import com.example.data.WalletType
+import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -207,8 +211,9 @@ fun ScanExpenseScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         isProcessing = true
         scanLock.set(true)
-        statusHint = "Analyzing selected photo..."
+        statusHint = "Saving bill photo & reading text..."
         try {
+            val savedReceiptPath = ReceiptAttachmentStore.saveFromUri(context, uri)
             val inputImage = InputImage.fromFilePath(context, uri)
             barcodeScanner.process(inputImage)
                 .addOnSuccessListener { barcodes ->
@@ -216,27 +221,51 @@ fun ScanExpenseScreen(
                         barcode.rawValue?.let { ScanExpenseParser.parseUpiQr(it, ScanSource.GALLERY_QR) }
                     }
                     if (upiDraft != null) {
-                        applyDetectedDraft(upiDraft)
+                        applyDetectedDraft(upiDraft.copy(receiptPath = savedReceiptPath))
                     } else {
                         // Fall back to ML Kit OCR text recognition for paper bills or UPI screenshots
                         textRecognizer.process(inputImage)
                             .addOnSuccessListener { visionText ->
                                 val raw = visionText.text.trim()
                                 if (raw.isBlank()) {
-                                    isProcessing = false
-                                    scanLock.set(false)
-                                    statusHint = "No QR code or readable receipt text found in photo"
-                                    onShowMessage("No QR code or readable text found in selected image")
+                                    // Still allow attaching handwritten/low-contrast bill photo
+                                    applyDetectedDraft(
+                                        ScannedExpenseDraft(
+                                            title = "Attached Bill Receipt",
+                                            amountPaise = null,
+                                            category = LedgerCategory.OTHER,
+                                            preferredWalletType = WalletType.UPI,
+                                            note = "Bill photo attached",
+                                            source = ScanSource.GALLERY_RECEIPT,
+                                            receiptPath = savedReceiptPath
+                                        )
+                                    )
+                                    onShowMessage("Bill attached! Enter the amount manually if handwritten.")
                                 } else {
                                     applyDetectedDraft(
                                         ScanExpenseParser.parseReceiptOcrText(raw, ScanSource.GALLERY_RECEIPT)
+                                            .copy(receiptPath = savedReceiptPath)
                                     )
                                 }
                             }
                             .addOnFailureListener { err ->
-                                isProcessing = false
-                                scanLock.set(false)
-                                onShowMessage(err.localizedMessage ?: "Failed to read receipt text")
+                                if (savedReceiptPath != null) {
+                                    applyDetectedDraft(
+                                        ScannedExpenseDraft(
+                                            title = "Attached Bill Receipt",
+                                            amountPaise = null,
+                                            category = LedgerCategory.OTHER,
+                                            preferredWalletType = WalletType.UPI,
+                                            note = "Bill photo attached",
+                                            source = ScanSource.GALLERY_RECEIPT,
+                                            receiptPath = savedReceiptPath
+                                        )
+                                    )
+                                } else {
+                                    isProcessing = false
+                                    scanLock.set(false)
+                                    onShowMessage(err.localizedMessage ?: "Failed to read receipt text")
+                                }
                             }
                     }
                 }
@@ -265,48 +294,71 @@ fun ScanExpenseScreen(
         } else if (!isProcessing) {
             isProcessing = true
             scanLock.set(true)
-            statusHint = "Reading bill text with on-device OCR..."
+            statusHint = "Capturing & scanning bill photo..."
+            val tmpDir = File(context.cacheDir, "camera_tmp").apply { if (!exists()) mkdirs() }
+            val tempCaptureFile = File(tmpDir, "scan_${System.currentTimeMillis()}.jpg")
+            val outputOptions = ImageCapture.OutputFileOptions.Builder(tempCaptureFile).build()
             capture.takePicture(
+                outputOptions,
                 ContextCompat.getMainExecutor(context),
-                object : ImageCapture.OnImageCapturedCallback() {
-                    override fun onCaptureSuccess(imageProxy: ImageProxy) {
-                        val mediaImage = imageProxy.image
-                        if (mediaImage == null) {
-                            imageProxy.close()
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        val savedPath = ReceiptAttachmentStore.saveFromFile(context, tempCaptureFile)
+                        runCatching { tempCaptureFile.delete() }
+                        val targetFile = savedPath?.let { File(it) }
+                        if (targetFile == null || !targetFile.exists()) {
                             isProcessing = false
                             scanLock.set(false)
-                            onShowMessage("Could not read camera frame")
+                            onShowMessage("Could not save captured bill photo")
                             return
                         }
-                        val inputImage = InputImage.fromMediaImage(
-                            mediaImage,
-                            imageProxy.imageInfo.rotationDegrees
-                        )
-                        textRecognizer.process(inputImage)
-                            .addOnSuccessListener { visionText ->
-                                val raw = visionText.text.trim()
-                                if (raw.isBlank()) {
-                                    isProcessing = false
-                                    scanLock.set(false)
-                                    statusHint = "No text detected — hold steady in good light and try again"
-                                    onShowMessage("No receipt text detected — try again or use Torch")
-                                } else {
+                        try {
+                            val inputImage = InputImage.fromFilePath(context, Uri.fromFile(targetFile))
+                            textRecognizer.process(inputImage)
+                                .addOnSuccessListener { visionText ->
+                                    val raw = visionText.text.trim()
+                                    if (raw.isBlank()) {
+                                        applyDetectedDraft(
+                                            ScannedExpenseDraft(
+                                                title = "Scanned Bill Receipt",
+                                                amountPaise = null,
+                                                category = LedgerCategory.OTHER,
+                                                preferredWalletType = WalletType.UPI,
+                                                note = "Bill photo attached",
+                                                source = ScanSource.RECEIPT_OCR,
+                                                receiptPath = savedPath
+                                            )
+                                        )
+                                        onShowMessage("Bill photo captured & attached — enter amount below.")
+                                    } else {
+                                        applyDetectedDraft(
+                                            ScanExpenseParser.parseReceiptOcrText(raw, ScanSource.RECEIPT_OCR)
+                                                .copy(receiptPath = savedPath)
+                                        )
+                                    }
+                                }
+                                .addOnFailureListener {
                                     applyDetectedDraft(
-                                        ScanExpenseParser.parseReceiptOcrText(raw, ScanSource.RECEIPT_OCR)
+                                        ScannedExpenseDraft(
+                                            title = "Scanned Bill Receipt",
+                                            amountPaise = null,
+                                            category = LedgerCategory.OTHER,
+                                            preferredWalletType = WalletType.UPI,
+                                            note = "Bill photo attached",
+                                            source = ScanSource.RECEIPT_OCR,
+                                            receiptPath = savedPath
+                                        )
                                     )
                                 }
-                            }
-                            .addOnFailureListener { err ->
-                                isProcessing = false
-                                scanLock.set(false)
-                                onShowMessage(err.localizedMessage ?: "Receipt scan failed")
-                            }
-                            .addOnCompleteListener {
-                                imageProxy.close()
-                            }
+                        } catch (e: Exception) {
+                            isProcessing = false
+                            scanLock.set(false)
+                            onShowMessage(e.localizedMessage ?: "Receipt scan failed")
+                        }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
+                        runCatching { tempCaptureFile.delete() }
                         isProcessing = false
                         scanLock.set(false)
                         onShowMessage(exception.localizedMessage ?: "Capture failed")
@@ -596,6 +648,14 @@ fun ScanExpenseScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!draft.receiptPath.isNullOrBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                SemanticStatusPill(
+                                    label = "Bill Photo Attached",
+                                    tone = BadgeTone.RECEIVABLE,
+                                    icon = Icons.Default.Receipt
                                 )
                             }
                         }

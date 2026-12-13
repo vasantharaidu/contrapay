@@ -1,9 +1,20 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -18,20 +29,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,22 +59,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import com.example.data.AccountWallet
+import com.example.data.BudgetPeriod
 import com.example.data.ContraContact
 import com.example.data.ContraDirection
 import com.example.data.EntryType
 import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
+import com.example.data.ReceiptAttachmentStore
 import com.example.data.SettlementStatus
 import com.example.domain.ContraPaiseEngine
 import com.example.domain.ScannedExpenseDraft
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.ui.theme.LocalContraThemeConfig
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +97,7 @@ fun NewEntrySheet(
     activeBudgets: List<MonthlyBudget> = emptyList(),
     preselectedBudget: MonthlyBudget? = null,
     prefilledDraft: ScannedExpenseDraft? = null,
+    defaultSelfName: String = "Self",
     onOpenScanner: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -82,10 +113,13 @@ fun NewEntrySheet(
         note: String?,
         entryDateMillis: Long,
         budgetId: String?,
-        budgetTitle: String?
+        budgetTitle: String?,
+        spentByName: String?,
+        receiptPath: String?
     ) -> Unit,
     onDelete: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tokens = LocalContraSurfaceTokens.current
     val language = LocalContraThemeConfig.current.language
@@ -143,12 +177,92 @@ fun NewEntrySheet(
                 ?: if (preselectedContact != null) ContraDirection.THEY_OWE_YOU else ContraDirection.NONE
         )
     }
+    var spentByName by remember(existingEntry?.id, prefilledDraft) {
+        mutableStateOf(existingEntry?.spentByName ?: "")
+    }
+    var receiptPath by remember(existingEntry?.id, prefilledDraft) {
+        mutableStateOf(existingEntry?.receiptPath ?: prefilledDraft?.receiptPath)
+    }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var showFullReceiptDialog by remember { mutableStateOf(false) }
     var note by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(existingEntry?.note ?: prefilledDraft?.note ?: "")
     }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val parsedPaise = ContraPaiseEngine.parseInrToPaise(amountText)
+
+    // Quick person chips for per-person budget spending tracking
+    val personPresets = remember(defaultSelfName, contacts) {
+        val selfLabel = defaultSelfName.trim().substringBefore(" ").ifBlank { "Self" }
+        buildList {
+            add(selfLabel)
+            if (!selfLabel.equals("Self", ignoreCase = true)) add("Self")
+            add("Spouse")
+            add("Mom")
+            add("Dad")
+            add("Kids")
+            contacts.take(6).forEach { c ->
+                val short = c.name.trim()
+                if (short.isNotEmpty() && none { it.equals(short, ignoreCase = true) }) {
+                    add(short)
+                }
+            }
+        }
+    }
+
+    // Zero-permission Android Photo Picker for attaching bill photo
+    val billPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val saved = ReceiptAttachmentStore.saveFromUri(context, uri)
+            if (saved != null) {
+                receiptPath = saved
+            } else {
+                errorText = "Could not attach selected bill photo"
+            }
+        }
+    }
+
+    // Camera capture for attaching paper bill photo
+    val takeBillPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val file = pendingCameraFile
+        if (success && file != null && file.exists()) {
+            val saved = ReceiptAttachmentStore.saveFromFile(context, file)
+            runCatching { file.delete() }
+            if (saved != null) {
+                receiptPath = saved
+            } else {
+                errorText = "Could not save captured bill photo"
+            }
+        } else {
+            runCatching { file?.delete() }
+        }
+        pendingCameraFile = null
+    }
+
+    val launchCameraCapture = {
+        val (uri, file) = ReceiptAttachmentStore.createTempCameraCapture(context)
+        pendingCameraFile = file
+        takeBillPhotoLauncher.launch(uri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            errorText = "Camera permission needed to snap bill photos, or use Pick Photo."
+        }
+    }
+
+    val receiptThumbnail = remember(receiptPath) {
+        ReceiptAttachmentStore.loadBitmap(receiptPath, maxDimension = 540)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -193,13 +307,13 @@ fun NewEntrySheet(
                     onClick = onOpenScanner,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("entry_sheet_scan_button")
                 ) {
                     Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (prefilledDraft != null) "Re-scan UPI QR or Receipt" else "Scan UPI QR or Receipt to Auto-Fill"
+                        if (prefilledDraft != null) "Re-scan UPI QR or Bill Receipt" else "Scan UPI QR or Bill to Auto-Fill & Attach"
                     )
                 }
             }
@@ -217,7 +331,7 @@ fun NewEntrySheet(
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = tokens.receivableAccent, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "This entry is verified as Settled and locked from edits to preserve double-entry integrity. You can still delete it if needed.",
+                            text = "This entry is verified as Settled and locked from edits to preserve double-entry integrity. You can still view its attached bill or delete it.",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.receivableAccent
                         )
@@ -279,14 +393,14 @@ fun NewEntrySheet(
                 onValueChange = { title = it },
                 enabled = !isLockedSettled,
                 label = { Text("Title / Description") },
-                placeholder = { Text("e.g. Monthly Groceries, Split Dinner, Rent") },
+                placeholder = { Text("e.g. Amazon Order, Monthly Groceries, Split Dinner") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("entry_title_input")
             )
 
-            // Categories
+            // Categories (now includes Online Purchase)
             Text("Category", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(LedgerCategory.entries) { cat ->
@@ -296,6 +410,42 @@ fun NewEntrySheet(
                         label = { Text(cat.displayName) }
                     )
                 }
+            }
+
+            // Spent By (Person in Budget / Household) for who spent more or less analytics
+            if (entryType == EntryType.DEBIT_SELAVU) {
+                Text(
+                    text = "Spent By (Person in Budget)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(personPresets) { person ->
+                        FilterChip(
+                            selected = spentByName.equals(person, ignoreCase = true),
+                            onClick = {
+                                if (!isLockedSettled) {
+                                    spentByName = if (spentByName.equals(person, ignoreCase = true)) "" else person
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(person) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = spentByName,
+                    onValueChange = { spentByName = it.take(60) },
+                    enabled = !isLockedSettled,
+                    label = { Text("Person Name (for Who Spent More / Less)") },
+                    placeholder = { Text("Leave blank for Self, or type e.g. Priya, Arjun, Mom") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("entry_spent_by_input")
+                )
             }
 
             // Account Wallets
@@ -376,9 +526,9 @@ fun NewEntrySheet(
                     }
                     items(activeBudgets, key = { it.id }) { budget ->
                         val suffix = when (budget.budgetPeriodEnum) {
-                            com.example.data.BudgetPeriod.OCCASION -> budget.occasionTypeEnum.displayName.substringBefore(" ")
-                            com.example.data.BudgetPeriod.WEEKLY -> "Weekly"
-                            com.example.data.BudgetPeriod.MONTHLY -> budget.monthKey
+                            BudgetPeriod.OCCASION -> budget.occasionTypeEnum.displayName.substringBefore(" ")
+                            BudgetPeriod.WEEKLY -> "Weekly"
+                            BudgetPeriod.MONTHLY -> budget.monthKey
                         }
                         FilterChip(
                             selected = selectedBudget?.id == budget.id,
@@ -390,6 +540,129 @@ fun NewEntrySheet(
                             },
                             label = { Text("${budget.displayTitle} ($suffix)") }
                         )
+                    }
+                }
+            }
+
+            // Attach Bill / Receipt Photo Section
+            Text(
+                text = "Bill / Receipt Attachment (Optional)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, tokens.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (receiptThumbnail != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Image(
+                                bitmap = receiptThumbnail.asImageBitmap(),
+                                contentDescription = "Attached bill receipt preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showFullReceiptDialog = true }
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Receipt,
+                                        contentDescription = null,
+                                        tint = tokens.receivableAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Bill Receipt Attached",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = tokens.receivableAccent
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = { showFullReceiptDialog = true },
+                                        modifier = Modifier.testTag("view_attached_bill_button")
+                                    ) {
+                                        Text("View Bill")
+                                    }
+                                    if (!isLockedSettled) {
+                                        TextButton(
+                                            onClick = { receiptPath = null },
+                                            modifier = Modifier.testTag("remove_attached_bill_button")
+                                        ) {
+                                            Text("Remove", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!receiptPath.isNullOrBlank()) {
+                        Text(
+                            text = "Bill was attached on another device (local photo file not on this device).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (!isLockedSettled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        launchCameraCapture()
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("attach_bill_camera_button")
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Snap Bill", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    billPhotoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("attach_bill_gallery_button")
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Pick Photo", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
@@ -451,7 +724,9 @@ fun NewEntrySheet(
                                         note.trim().takeIf { it.isNotEmpty() },
                                         existingEntry?.entryDateMillis ?: System.currentTimeMillis(),
                                         if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.id else null,
-                                        if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null
+                                        if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null,
+                                        if (entryType == EntryType.DEBIT_SELAVU) spentByName.trim().takeIf { it.isNotEmpty() } else null,
+                                        receiptPath?.takeIf { it.isNotBlank() }
                                     )
                                 }
                             }
@@ -467,6 +742,65 @@ fun NewEntrySheet(
                 }
             }
             Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    if (showFullReceiptDialog && receiptPath != null) {
+        val fullBmp = remember(receiptPath) {
+            ReceiptAttachmentStore.loadBitmap(receiptPath, maxDimension = 1600)
+        }
+        Dialog(
+            onDismissRequest = { showFullReceiptDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .padding(16.dp)
+            ) {
+                if (fullBmp != null) {
+                    Image(
+                        bitmap = fullBmp.asImageBitmap(),
+                        contentDescription = "Full bill receipt photo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 56.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { showFullReceiptDialog = false },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close bill viewer", tint = Color.White)
+                    }
+                    Text(
+                        text = title.ifBlank { "Attached Bill" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    IconButton(
+                        onClick = {
+                            ReceiptAttachmentStore.shareReceipt(
+                                context = context,
+                                path = receiptPath,
+                                title = title.ifBlank { "Expense" }
+                            )
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = "Share bill receipt", tint = Color.White)
+                    }
+                }
+            }
         }
     }
 }

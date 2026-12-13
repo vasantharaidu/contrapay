@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -104,8 +105,10 @@ fun BillsBudgetsScreen(
         active: Boolean
     ) -> Unit,
     onMarkBillPaid: (RecurringBill, Long) -> Unit,
+    onLogDailySpend: (RecurringBill, Long, String?) -> Unit,
     onImportBills: (List<ParsedRecurringBillRow>, AccountWallet) -> Unit,
     onDeleteBill: (String) -> Unit,
+    onOpenCharts: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -141,8 +144,9 @@ fun BillsBudgetsScreen(
     var showBillDialog by remember { mutableStateOf(false) }
     var editingBill by remember { mutableStateOf<RecurringBill?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
-    var billPreset by remember { mutableStateOf<WeeklyBillPreset?>(null) }
+    var billPreset by remember { mutableStateOf<RecurringBillPreset?>(null) }
     var payingBill by remember { mutableStateOf<RecurringBill?>(null) }
+    var loggingDailyBill by remember { mutableStateOf<RecurringBill?>(null) }
 
     val filteredBudgets = remember(data.budgets, selectedBudgetTab, selectedMonthKey, currentWeekKey) {
         when (selectedBudgetTab) {
@@ -180,13 +184,28 @@ fun BillsBudgetsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "bills_header") {
-            Column {
-                Text("Bills & Budgets", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    text = "Monthly, weekly & occasion budgets (Marriage, Trip, Festival) + recurring payments",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Bills & Budgets", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        text = "Monthly, weekly, daily & occasion budgets + recurring payments",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = onOpenCharts,
+                    modifier = Modifier.testTag("bills_open_charts_button")
+                ) {
+                    Icon(Icons.Default.BarChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Charts")
+                }
             }
         }
 
@@ -367,17 +386,25 @@ fun BillsBudgetsScreen(
             }
         }
 
-        // Recurring Budget vs Actual Paid summary card
+        // Recurring Budget vs Actual / Running Spend summary card
         if (data.bills.isNotEmpty()) {
             item(key = "recurring_budget_actual_summary") {
+                val dailyBills = data.bills.filter { it.frequencyEnum == BillFrequency.DAILY }
+                val fixedBills = data.bills.filter { it.frequencyEnum != BillFrequency.DAILY }
                 val totalBudget = data.bills.sumOf { it.amountPaise }
-                val paidBills = data.bills.filter { bill ->
+                val paidFixedBills = fixedBills.filter { bill ->
                     val cycle = if (bill.frequencyEnum == BillFrequency.WEEKLY) currentWeekKey else data.currentMonthKey
                     bill.lastPaidMonthKey == cycle
                 }
-                val paidBudgetSum = paidBills.sumOf { it.amountPaise }
-                val paidActualSum = paidBills.sumOf { it.lastActualPaidPaise ?: it.amountPaise }
-                val variance = paidBudgetSum - paidActualSum
+                val fixedActualSum = paidFixedBills.sumOf { it.lastActualPaidPaise ?: it.amountPaise }
+                val dailySpentSum = dailyBills.sumOf { data.dailyBillSpentPaise[it.id] ?: 0L }
+                val totalSpentSum = fixedActualSum + dailySpentSum
+                val remainingTotal = totalBudget - totalSpentSum
+                val statusPillText = if (dailyBills.isNotEmpty()) {
+                    "${paidFixedBills.size}/${fixedBills.size} Paid • ${dailyBills.size} Daily"
+                } else {
+                    "${paidFixedBills.size}/${fixedBills.size} Paid"
+                }
                 ContraCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -388,10 +415,10 @@ fun BillsBudgetsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Recurring Budget vs Actual", style = MaterialTheme.typography.titleSmall)
+                            Text("Recurring Budget vs Spent", style = MaterialTheme.typography.titleSmall)
                             SemanticStatusPill(
-                                label = "${paidBills.size}/${data.bills.size} Paid",
-                                tone = if (paidBills.size == data.bills.size) BadgeTone.RECEIVABLE else BadgeTone.NEUTRAL
+                                label = statusPillText,
+                                tone = if (paidFixedBills.size == fixedBills.size && remainingTotal >= 0L) BadgeTone.RECEIVABLE else BadgeTone.NEUTRAL
                             )
                         }
                         Row(
@@ -399,30 +426,30 @@ fun BillsBudgetsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("Total Budgeted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Budgeted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     text = ContraPaiseEngine.formatInr(totalBudget),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
                                 )
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Actual Paid", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Spent / Paid", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
-                                    text = ContraPaiseEngine.formatInr(paidActualSum),
+                                    text = ContraPaiseEngine.formatInr(totalSpentSum),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = if (variance >= 0L) "Saved" else "Over Budget",
+                                    text = if (remainingTotal >= 0L) "Remaining" else "Over Budget",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = ContraPaiseEngine.formatInr(kotlin.math.abs(variance)),
+                                    text = ContraPaiseEngine.formatInr(kotlin.math.abs(remainingTotal)),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                                    color = if (variance >= 0L) tokens.receivableAccent else tokens.owedAccent
+                                    color = if (remainingTotal >= 0L) tokens.receivableAccent else tokens.owedAccent
                                 )
                             }
                         }
@@ -431,21 +458,21 @@ fun BillsBudgetsScreen(
             }
         }
 
-        // One-tap Weekly Household Essentials presets (Milk, Fruits, Veggies, etc.)
+        // One-tap Daily & Weekly Household Essentials presets (Newspaper, Daily Milk, Tea, Weekly Fruits, Veggies)
         item(key = "weekly_bill_presets") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Quick Add Weekly Recurring:",
+                    text = "Quick Add Daily & Weekly Essentials:",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(WEEKLY_ESSENTIAL_PRESETS, key = { it.title }) { preset ->
+                    items(HOUSEHOLD_ESSENTIAL_PRESETS, key = { it.title }) { preset ->
                         FilterChip(
                             selected = false,
                             onClick = {
                                 if (data.wallets.isEmpty()) {
-                                    onShowMessage("Add a wallet first before creating a recurring bill")
+                                    onShowMessage("Add a wallet first before creating a recurring expense")
                                 } else {
                                     editingBill = null
                                     billPreset = preset
@@ -453,7 +480,7 @@ fun BillsBudgetsScreen(
                                 }
                             },
                             label = { Text("+ ${preset.chipLabel}") },
-                            modifier = Modifier.testTag("weekly_preset_${preset.title.lowercase().replace(" ", "_")}")
+                            modifier = Modifier.testTag("preset_${preset.title.lowercase().replace(" ", "_")}")
                         )
                     }
                 }
@@ -478,146 +505,275 @@ fun BillsBudgetsScreen(
             }
         } else {
             items(data.bills, key = { it.id }) { bill ->
+                val isDaily = bill.frequencyEnum == BillFrequency.DAILY
                 val isWeekly = bill.frequencyEnum == BillFrequency.WEEKLY
                 val activeCycleKey = if (isWeekly) currentWeekKey else data.currentMonthKey
-                val isPaidThisCycle = bill.lastPaidMonthKey == activeCycleKey
-                val (dueLabel, dueTone, dueIcon) = if (isWeekly) {
-                    val dueWeekday = bill.dueDayOfMonth.coerceIn(1, 7)
-                    val weekdayName = BillFrequency.weekdayShortLabel(dueWeekday)
-                    val delta = dueWeekday - todayWeekday
-                    when {
-                        isPaidThisCycle -> Triple("Paid ($currentWeekKey)", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
-                        delta == 0 -> Triple("Due Today ($weekdayName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                        delta < 0 -> Triple("Overdue ${-delta}d ($weekdayName)", BadgeTone.OWED, Icons.Default.Warning)
-                        delta <= 2 -> Triple("Due in ${delta}d ($weekdayName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                        else -> Triple("Every $weekdayName", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
-                    }
-                } else {
-                    val daysDelta = bill.dueDayOfMonth - todayDay
-                    when {
-                        isPaidThisCycle -> Triple("Paid (${data.currentMonthKey})", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
-                        daysDelta < 0 -> Triple("Overdue ${-daysDelta}d", BadgeTone.OWED, Icons.Default.Warning)
-                        daysDelta <= 3 -> Triple("Due in ${daysDelta}d", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                        else -> Triple("Due Day ${bill.dueDayOfMonth}", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
-                    }
-                }
+                val isPaidThisCycle = !isDaily && bill.lastPaidMonthKey == activeCycleKey
 
-                ContraCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                if (isDaily) {
+                    val dailySpent = data.dailyBillSpentPaise[bill.id] ?: 0L
+                    val dailyRemaining = bill.amountPaise - dailySpent
+                    val dailyPct = if (bill.amountPaise > 0L) {
+                        ((dailySpent * 100L) / bill.amountPaise).toInt().coerceAtLeast(0)
+                    } else 0
+                    val dailyProgress = (dailyPct / 100f).coerceIn(0f, 1f)
+                    val (dailyPill, dailyTone, dailyBarColor) = when {
+                        dailyRemaining < 0L -> Triple("Over ($dailyPct%)", BadgeTone.OWED, tokens.owedAccent)
+                        dailyPct >= 80 -> Triple("Near Limit ($dailyPct%)", BadgeTone.AWAITING, tokens.awaitingAccent)
+                        else -> Triple("Daily Running ($dailyPct%)", BadgeTone.CONTRA, tokens.receivableAccent)
+                    }
+
+                    ContraCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_bill_card_${bill.id}")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Icon(
-                                    imageVector = categoryIcon(bill.categoryEnum),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(bill.title, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = "${bill.frequencyEnum.displayName} • ${bill.walletName}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Budget ${ContraPaiseEngine.formatInr(bill.amountPaise)}",
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum"
-                                    )
-                                )
-                                if (bill.lastActualPaidPaise != null) {
-                                    val actual = bill.lastActualPaidPaise
-                                    val diff = bill.amountPaise - actual
-                                    val varianceTag = when {
-                                        diff == 0L -> "On Budget"
-                                        diff > 0L -> "Saved ${ContraPaiseEngine.formatInr(diff)}"
-                                        else -> "Over ${ContraPaiseEngine.formatInr(-diff)}"
-                                    }
-                                    Text(
-                                        text = "Paid ${ContraPaiseEngine.formatInr(actual)} • $varianceTag",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = if (diff >= 0L) tokens.receivableAccent else tokens.owedAccent
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                SemanticStatusPill(label = dueLabel, tone = dueTone, icon = dueIcon)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!isPaidThisCycle && !bill.payeeUpiId.isNullOrBlank()) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        ContraPaiseEngine.buildUpiPaymentUri(
-                                            payeeUpiId = bill.payeeUpiId,
-                                            payeeName = bill.title,
-                                            amountPaise = bill.amountPaise,
-                                            transactionNote = "${bill.title} bill"
-                                        ).onSuccess { uri ->
-                                            try {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                )
-                                                onShowMessage("UPI opened — tap Mark Paid to enter actual paid amount")
-                                            } catch (_: Exception) {
-                                                onShowMessage("No UPI app detected")
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).height(44.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("Pay UPI")
+                                    Icon(
+                                        imageVector = categoryIcon(bill.categoryEnum),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(bill.title, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        text = "Daily Expense • ${bill.walletName} (${data.currentMonthKey})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                SemanticStatusPill(label = dailyPill, tone = dailyTone)
+                            }
+
+                            // Spent & Remaining breakdown (never marked as paid)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text("Budget", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = ContraPaiseEngine.formatInr(bill.amountPaise),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("Spent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = ContraPaiseEngine.formatInr(dailySpent),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = if (dailyRemaining >= 0L) "Remaining" else "Over by",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = ContraPaiseEngine.formatInr(kotlin.math.abs(dailyRemaining)),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                        color = if (dailyRemaining >= 0L) tokens.receivableAccent else tokens.owedAccent
+                                    )
                                 }
                             }
-                            if (!isPaidThisCycle) {
-                                Button(
-                                    onClick = { payingBill = bill },
+
+                            LinearProgressIndicator(
+                                progress = { dailyProgress },
+                                color = dailyBarColor,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { loggingDailyBill = bill },
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(44.dp)
-                                        .testTag("mark_bill_paid_${bill.id}")
+                                        .testTag("log_daily_spend_${bill.id}")
                                 ) {
-                                    Text("Mark Paid")
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Log Daily Spend")
                                 }
-                            } else {
-                                val actualDisplay = ContraPaiseEngine.formatInr(bill.lastActualPaidPaise ?: bill.amountPaise)
-                                Text(
-                                    text = "Actual paid $actualDisplay logged ($activeCycleKey)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.receivableAccent,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                IconButton(
+                                    onClick = {
+                                        editingBill = bill
+                                        billPreset = null
+                                        showBillDialog = true
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit daily expense ${bill.title}")
+                                }
+                                IconButton(onClick = { onDeleteBill(bill.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete daily expense ${bill.title}")
+                                }
                             }
-                            IconButton(
-                                onClick = {
-                                    editingBill = bill
-                                    billPreset = null
-                                    showBillDialog = true
-                                }
+                        }
+                    }
+                } else {
+                    val (dueLabel, dueTone, dueIcon) = if (isWeekly) {
+                        val dueWeekday = bill.dueDayOfMonth.coerceIn(1, 7)
+                        val weekdayName = BillFrequency.weekdayShortLabel(dueWeekday)
+                        val delta = dueWeekday - todayWeekday
+                        when {
+                            isPaidThisCycle -> Triple("Paid ($currentWeekKey)", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
+                            delta == 0 -> Triple("Due Today ($weekdayName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                            delta < 0 -> Triple("Overdue ${-delta}d ($weekdayName)", BadgeTone.OWED, Icons.Default.Warning)
+                            delta <= 2 -> Triple("Due in ${delta}d ($weekdayName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                            else -> Triple("Every $weekdayName", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                        }
+                    } else {
+                        val daysDelta = bill.dueDayOfMonth - todayDay
+                        when {
+                            isPaidThisCycle -> Triple("Paid (${data.currentMonthKey})", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
+                            daysDelta < 0 -> Triple("Overdue ${-daysDelta}d", BadgeTone.OWED, Icons.Default.Warning)
+                            daysDelta <= 3 -> Triple("Due in ${daysDelta}d", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                            else -> Triple("Due Day ${bill.dueDayOfMonth}", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                        }
+                    }
+
+                    ContraCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit bill ${bill.title}")
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = categoryIcon(bill.categoryEnum),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(bill.title, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        text = "${bill.frequencyEnum.displayName} • ${bill.walletName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "Budget ${ContraPaiseEngine.formatInr(bill.amountPaise)}",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        )
+                                    )
+                                    if (bill.lastActualPaidPaise != null) {
+                                        val actual = bill.lastActualPaidPaise
+                                        val diff = bill.amountPaise - actual
+                                        val varianceTag = when {
+                                            diff == 0L -> "On Budget"
+                                            diff > 0L -> "Saved ${ContraPaiseEngine.formatInr(diff)}"
+                                            else -> "Over ${ContraPaiseEngine.formatInr(-diff)}"
+                                        }
+                                        Text(
+                                            text = "Paid ${ContraPaiseEngine.formatInr(actual)} • $varianceTag",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = if (diff >= 0L) tokens.receivableAccent else tokens.owedAccent
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    SemanticStatusPill(label = dueLabel, tone = dueTone, icon = dueIcon)
+                                }
                             }
-                            IconButton(onClick = { onDeleteBill(bill.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete bill ${bill.title}")
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!isPaidThisCycle && !bill.payeeUpiId.isNullOrBlank()) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            ContraPaiseEngine.buildUpiPaymentUri(
+                                                payeeUpiId = bill.payeeUpiId,
+                                                payeeName = bill.title,
+                                                amountPaise = bill.amountPaise,
+                                                transactionNote = "${bill.title} bill"
+                                            ).onSuccess { uri ->
+                                                try {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                    onShowMessage("UPI opened — tap Mark Paid to enter actual paid amount")
+                                                } catch (_: Exception) {
+                                                    onShowMessage("No UPI app detected")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(44.dp)
+                                    ) {
+                                        Text("Pay UPI")
+                                    }
+                                }
+                                if (!isPaidThisCycle) {
+                                    Button(
+                                        onClick = { payingBill = bill },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("mark_bill_paid_${bill.id}")
+                                    ) {
+                                        Text("Mark Paid")
+                                    }
+                                } else {
+                                    val actualDisplay = ContraPaiseEngine.formatInr(bill.lastActualPaidPaise ?: bill.amountPaise)
+                                    Text(
+                                        text = "Actual paid $actualDisplay logged ($activeCycleKey)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.receivableAccent,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingBill = bill
+                                        billPreset = null
+                                        showBillDialog = true
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit bill ${bill.title}")
+                                }
+                                IconButton(onClick = { onDeleteBill(bill.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete bill ${bill.title}")
+                                }
                             }
                         }
                     }
@@ -694,22 +850,40 @@ fun BillsBudgetsScreen(
             }
         )
     }
+
+    val dailyBillForLog = loggingDailyBill
+    if (dailyBillForLog != null) {
+        LogDailyExpenseDialog(
+            bill = dailyBillForLog,
+            spentSoFarPaise = data.dailyBillSpentPaise[dailyBillForLog.id] ?: 0L,
+            monthKey = data.currentMonthKey,
+            onDismiss = { loggingDailyBill = null },
+            onConfirm = { spendPaise, note ->
+                onLogDailySpend(dailyBillForLog, spendPaise, note)
+                loggingDailyBill = null
+            }
+        )
+    }
 }
 
-private data class WeeklyBillPreset(
+private data class RecurringBillPreset(
     val chipLabel: String,
     val title: String,
     val suggestedAmount: String,
     val category: LedgerCategory,
-    val defaultWeekday: Int
+    val frequency: BillFrequency,
+    val defaultWeekday: Int = 1
 )
 
-private val WEEKLY_ESSENTIAL_PRESETS = listOf(
-    WeeklyBillPreset("Milk", "Weekly Milk Delivery", "420", LedgerCategory.GROCERIES, 7),
-    WeeklyBillPreset("Fruits", "Weekly Fruits Basket", "500", LedgerCategory.GROCERIES, 6),
-    WeeklyBillPreset("Veggies", "Weekly Fresh Veggies", "600", LedgerCategory.GROCERIES, 7),
-    WeeklyBillPreset("Eggs / Dairy", "Weekly Eggs & Curd", "250", LedgerCategory.GROCERIES, 1),
-    WeeklyBillPreset("Water Cans", "Weekly Drinking Water", "180", LedgerCategory.UTILITIES, 3)
+private val HOUSEHOLD_ESSENTIAL_PRESETS = listOf(
+    RecurringBillPreset("Newspaper (Daily)", "Daily Newspaper", "300", LedgerCategory.OTHER, BillFrequency.DAILY),
+    RecurringBillPreset("Daily Milk", "Daily Milk", "1500", LedgerCategory.GROCERIES, BillFrequency.DAILY),
+    RecurringBillPreset("Tea / Coffee (Daily)", "Daily Tea & Coffee", "600", LedgerCategory.DINING, BillFrequency.DAILY),
+    RecurringBillPreset("Milk (Weekly)", "Weekly Milk Delivery", "420", LedgerCategory.GROCERIES, BillFrequency.WEEKLY, 7),
+    RecurringBillPreset("Fruits", "Weekly Fruits Basket", "500", LedgerCategory.GROCERIES, BillFrequency.WEEKLY, 6),
+    RecurringBillPreset("Veggies", "Weekly Fresh Veggies", "600", LedgerCategory.GROCERIES, BillFrequency.WEEKLY, 7),
+    RecurringBillPreset("Eggs / Dairy", "Weekly Eggs & Curd", "250", LedgerCategory.GROCERIES, BillFrequency.WEEKLY, 1),
+    RecurringBillPreset("Water Cans", "Weekly Drinking Water", "180", LedgerCategory.UTILITIES, BillFrequency.WEEKLY, 3)
 )
 
 @Composable
@@ -721,6 +895,7 @@ private fun BudgetProgressCard(
 ) {
     val tokens = LocalContraSurfaceTokens.current
     val pct = item.percentUsed
+    val remainingPaise = item.remainingPaise
     val progress = (pct / 100f).coerceIn(0f, 1f)
     val (statusLabel, tone, barColor) = when {
         pct >= 100 -> Triple("Exceeded ($pct%)", BadgeTone.OWED, tokens.owedAccent)
@@ -759,13 +934,48 @@ private fun BudgetProgressCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(item.budget.displayTitle, style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = "$subtitlePeriod • ${ContraPaiseEngine.formatInr(item.spentPaise)} of ${ContraPaiseEngine.formatInr(item.budget.limitPaise)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        text = subtitlePeriod,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 SemanticStatusPill(label = statusLabel, tone = tone)
             }
+
+            // Explicit Budget, Spent, and Remaining metrics strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Budget", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = ContraPaiseEngine.formatInr(item.budget.limitPaise),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Spent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = ContraPaiseEngine.formatInr(item.spentPaise),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (remainingPaise >= 0L) "Remaining" else "Over by",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = ContraPaiseEngine.formatInr(kotlin.math.abs(remainingPaise)),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                        color = if (remainingPaise >= 0L) tokens.receivableAccent else tokens.owedAccent
+                    )
+                }
+            }
+
             LinearProgressIndicator(
                 progress = { progress },
                 color = barColor,
@@ -809,7 +1019,7 @@ private fun BudgetProgressCard(
 private fun AddBillDialog(
     wallets: List<AccountWallet>,
     existingBill: RecurringBill? = null,
-    preset: WeeklyBillPreset? = null,
+    preset: RecurringBillPreset? = null,
     onDismiss: () -> Unit,
     onSave: (String, LedgerCategory, Long, Int, AccountWallet, String?, BillFrequency) -> Unit
 ) {
@@ -854,7 +1064,8 @@ private fun AddBillDialog(
     var selectedFreq by remember(existingBill?.id, preset) {
         mutableStateOf(
             existingBill?.frequencyEnum
-                ?: if (preset != null) BillFrequency.WEEKLY else BillFrequency.MONTHLY
+                ?: preset?.frequency
+                ?: BillFrequency.MONTHLY
         )
     }
     var error by remember { mutableStateOf<String?>(null) }
@@ -864,7 +1075,8 @@ private fun AddBillDialog(
         title = {
             Text(
                 when {
-                    isEditing -> "Edit Recurring Bill"
+                    isEditing -> "Edit Recurring Expense"
+                    selectedFreq == BillFrequency.DAILY -> "Add Daily Running Expense"
                     selectedFreq == BillFrequency.WEEKLY -> "Add Weekly Recurring Bill"
                     else -> "Add Recurring Bill"
                 }
@@ -882,15 +1094,22 @@ private fun AddBillDialog(
                         )
                     }
                 }
+                if (selectedFreq == BillFrequency.DAILY) {
+                    Text(
+                        text = "Daily expenses (like Newspaper, Milk, Tea) track Spent vs Remaining all month and are never marked as Paid.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
                     label = {
                         Text(
-                            if (selectedFreq == BillFrequency.WEEKLY) {
-                                "Item / Bill (e.g. Milk, Fruits, Veggies)"
-                            } else {
-                                "Bill Name (e.g. TNEB / ACT Broadband)"
+                            when (selectedFreq) {
+                                BillFrequency.DAILY -> "Daily Item (e.g. Newspaper, Milk, Tea)"
+                                BillFrequency.WEEKLY -> "Item / Bill (e.g. Milk, Fruits, Veggies)"
+                                else -> "Bill Name (e.g. TNEB / ACT Broadband)"
                             }
                         )
                     },
@@ -901,13 +1120,13 @@ private fun AddBillDialog(
                     OutlinedTextField(
                         value = amountInput,
                         onValueChange = { amountInput = it },
-                        label = { Text("Budget Amount") },
+                        label = { Text(if (selectedFreq == BillFrequency.DAILY) "Monthly Budget" else "Budget Amount") },
                         prefix = { Text("₹") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1.4f)
                     )
-                    if (selectedFreq != BillFrequency.WEEKLY) {
+                    if (selectedFreq != BillFrequency.WEEKLY && selectedFreq != BillFrequency.DAILY) {
                         OutlinedTextField(
                             value = dueDayInput,
                             onValueChange = { dueDayInput = it.filter(Char::isDigit).take(2) },
@@ -965,13 +1184,13 @@ private fun AddBillDialog(
             Button(
                 onClick = {
                     val paise = ContraPaiseEngine.parseInrToPaise(amountInput)
-                    val dueDay = if (selectedFreq == BillFrequency.WEEKLY) {
-                        selectedWeekday
-                    } else {
-                        dueDayInput.toIntOrNull()
+                    val dueDay = when (selectedFreq) {
+                        BillFrequency.DAILY -> 1
+                        BillFrequency.WEEKLY -> selectedWeekday
+                        else -> dueDayInput.toIntOrNull()
                     }
                     when {
-                        title.isBlank() -> error = "Bill title is required"
+                        title.isBlank() -> error = "Title is required"
                         paise == null || paise <= 0L -> error = "Enter valid INR amount"
                         dueDay == null || dueDay !in 1..31 -> error = "Due day must be between 1 and 31"
                         else -> onSave(
@@ -987,7 +1206,7 @@ private fun AddBillDialog(
                 },
                 modifier = Modifier.testTag("save_bill_button")
             ) {
-                Text(if (isEditing) "Update Bill" else "Save Bill")
+                Text(if (isEditing) "Update" else "Save")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

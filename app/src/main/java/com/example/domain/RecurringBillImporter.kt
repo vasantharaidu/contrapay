@@ -32,6 +32,7 @@ data class ParsedRecurringBillRow(
 object RecurringBillImporter {
 
     fun sampleNotepadTemplate(): String = """
+        Newspaper, 300, Daily, 1, Other
         Milk Delivery, 420, Weekly, Sun, Groceries
         Fresh Fruits, 500, Weekly, Sat, Groceries
         Vegetables & Greens, 600, Weekly, Wed, Groceries
@@ -364,7 +365,7 @@ object RecurringBillImporter {
             .trim()
             .ifBlank {
                 line.replace(amountMatch.value, "")
-                    .replace(Regex("""\b(weekly|monthly|quarterly|yearly|mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\b(daily|everyday|weekly|monthly|quarterly|yearly|mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""", RegexOption.IGNORE_CASE), "")
                     .trim(' ', '-', ':', '|', ',', '•')
             }
             .take(80)
@@ -460,6 +461,7 @@ object RecurringBillImporter {
     private fun parseFrequency(raw: String): BillFrequency? {
         val s = raw.lowercase(Locale.US)
         return when {
+            s.contains("daily") || s.contains("everyday") || s.contains("per day") || s == "d" -> BillFrequency.DAILY
             s.contains("week") || s == "w" -> BillFrequency.WEEKLY
             s.contains("quarter") || s == "q" -> BillFrequency.QUARTERLY
             s.contains("year") || s.contains("annual") || s == "y" -> BillFrequency.YEARLY
@@ -470,14 +472,14 @@ object RecurringBillImporter {
 
     private fun inferFrequencyFromTitle(title: String): BillFrequency {
         val t = title.lowercase(Locale.US)
-        return if (
+        return when {
+            t.contains("newspaper") || t.contains("news paper") || t.contains("daily") ||
+                t.contains("tea") || t.contains("coffee") || t.contains("flower") ||
+                t.contains("commute") || t.contains("auto") -> BillFrequency.DAILY
             t.contains("milk") || t.contains("fruit") || t.contains("vegg") ||
-            t.contains("vegetab") || t.contains("egg") || t.contains("curd") ||
-            t.contains("water can") || t.contains("weekly")
-        ) {
-            BillFrequency.WEEKLY
-        } else {
-            BillFrequency.MONTHLY
+                t.contains("vegetab") || t.contains("egg") || t.contains("curd") ||
+                t.contains("water can") || t.contains("weekly") -> BillFrequency.WEEKLY
+            else -> BillFrequency.MONTHLY
         }
     }
 
@@ -515,6 +517,7 @@ object RecurringBillImporter {
             s.contains("fuel") || s.contains("petrol") || s.contains("diesel") -> LedgerCategory.FUEL
             s.contains("din") || s.contains("food") || s.contains("hotel") || s.contains("cafe") -> LedgerCategory.DINING
             s.contains("emi") || s.contains("loan") || s.contains("mortgage") -> LedgerCategory.EMIS
+            s.contains("online") || s.contains("amazon") || s.contains("flipkart") || s.contains("shop") || s.contains("myntra") || s.contains("ecom") -> LedgerCategory.ONLINE_SHOPPING
             s.contains("other") || s.contains("rent") || s.contains("sub") -> LedgerCategory.OTHER
             else -> null
         }

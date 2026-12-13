@@ -63,6 +63,29 @@ object AppUpdateManager {
 
     val bundledVersionHistory: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "1.7.0",
+            releaseDate = "Dec 2026",
+            title = "Charts & Trends, Online Purchase, Bill Attachment, By Person, Home Hub & FAQ/Feedback",
+            highlights = listOf(
+                "Added Charts & Spending Insights with Monthly (6M/12M) & Yearly trend charts, Category Donut, and Online Purchase tracking.",
+                "Added 'Spent By (Person in Budget)' tracking and a dedicated 'By Person' chart showing who spent more or less.",
+                "Auto-attach scanned paper bills & UPI screenshots to expenses with full-screen bill viewer & receipt sharing.",
+                "Upgraded App Home with 1-tap Quick Actions, added step-by-step instructions during Google Signup, searchable FAQ, and cloud-backed Feedback & Star Ratings."
+            ),
+            releaseUrl = RELEASES_PAGE_URL
+        ),
+        AppReleaseNote(
+            versionName = "1.6.1",
+            releaseDate = "Dec 2026",
+            title = "Daily Running Expenses (Newspaper, Milk, Tea) & Spent/Remaining",
+            highlights = listOf(
+                "Added Daily frequency for running household expenses (e.g., Newspaper, Daily Milk, Tea) that cannot be marked as Paid.",
+                "Log daily spends anytime with live Budget, Spent, and Remaining (or Over by) amounts and progress bars.",
+                "Upgraded all Monthly, Weekly, and Occasion budget cards to clearly show Budget, Spent, and Remaining amounts."
+            ),
+            releaseUrl = RELEASES_PAGE_URL
+        ),
+        AppReleaseNote(
             versionName = "1.6.0",
             releaseDate = "Dec 2026",
             title = "Auto & Manual Updates + Version History",

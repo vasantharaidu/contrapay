@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
@@ -67,6 +68,7 @@ fun categoryIcon(category: LedgerCategory): ImageVector = when (category) {
     LedgerCategory.FUEL -> Icons.Default.LocalGasStation
     LedgerCategory.DINING -> Icons.Default.Restaurant
     LedgerCategory.EMIS -> Icons.Default.AccountBalance
+    LedgerCategory.ONLINE_SHOPPING -> Icons.Default.ShoppingBag
     LedgerCategory.SALARY_INCOME -> Icons.Default.Payments
     LedgerCategory.CONTRA_IOU -> Icons.Default.CompareArrows
     LedgerCategory.OTHER -> Icons.Default.ReceiptLong
@@ -344,7 +346,9 @@ fun LedgerEntryRow(
     }
 
     val contactPart = entry.contactName?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
-    val subtitle = "$contactPart${entry.walletName} • ${formatShortDate(entry.entryDateMillis)}"
+    val spentByPart = entry.spentByName?.takeIf { it.isNotBlank() }?.let { "By $it • " } ?: ""
+    val billPart = if (!entry.receiptPath.isNullOrBlank()) " • Bill Attached" else ""
+    val subtitle = "$spentByPart$contactPart${entry.walletName} • ${formatShortDate(entry.entryDateMillis)}$billPart"
 
     UnifiedLedgerRow(
         icon = categoryIcon(entry.categoryEnum),

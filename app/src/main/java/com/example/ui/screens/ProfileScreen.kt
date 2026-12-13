@@ -23,10 +23,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -80,11 +82,13 @@ import java.util.Locale
 
 enum class ProfileSubScreen {
     NONE,
+    ANALYTICS_CHARTS,
     THEME_STUDIO,
     STATEMENTS,
     APP_UPDATE,
     CRASH_DIAGNOSIS,
-    HELP
+    HELP,
+    FEEDBACK
 }
 
 @Composable
@@ -171,6 +175,19 @@ fun ProfileScreen(
             }
         }
 
+        // Prominent Charts & Spending Analytics Card
+        item(key = "menu_analytics_charts") {
+            ProfileMenuCard(
+                icon = Icons.Default.BarChart,
+                title = "Charts, Trends & Who Spent More",
+                subtitle = "Monthly & Yearly trends, Online Purchases, Donut & Per-Person budget comparison",
+                badge = "Charts",
+                badgeTone = BadgeTone.CONTRA,
+                onClick = { onOpenSubScreen(ProfileSubScreen.ANALYTICS_CHARTS) },
+                testTag = "menu_analytics_charts"
+            )
+        }
+
         // Prominent Invite Friends & Groups Card
         item(key = "menu_invite_friends") {
             ProfileMenuCard(
@@ -236,11 +253,23 @@ fun ProfileScreen(
         item(key = "menu_help") {
             ProfileMenuCard(
                 icon = Icons.AutoMirrored.Filled.HelpOutline,
-                title = "Help & Contra Guide",
-                subtitle = "Double-entry Varavu/Selavu, Contra Net-Off, UPI & +91 WhatsApp",
-                badge = "Guide",
+                title = "FAQ & User Guide",
+                subtitle = "Searchable answers for budgets, daily expenses, bill scan, charts & groups",
+                badge = "FAQ",
                 onClick = { onOpenSubScreen(ProfileSubScreen.HELP) },
                 testTag = "menu_help"
+            )
+        }
+
+        item(key = "menu_feedback") {
+            ProfileMenuCard(
+                icon = Icons.Default.Feedback,
+                title = "Send Feedback & Rate App",
+                subtitle = "Request features, report issues, or share your star rating",
+                badge = "Rate",
+                badgeTone = BadgeTone.RECEIVABLE,
+                onClick = { onOpenSubScreen(ProfileSubScreen.FEEDBACK) },
+                testTag = "menu_feedback"
             )
         }
 
@@ -725,43 +754,3 @@ fun CrashDiagnosisSubScreen(onBack: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun HelpSubScreen(onBack: () -> Unit) {
-    val topics = listOf(
-        "Paise-Exact Accounting" to "ContraPay stores every INR rupee and paisa as an exact 64-bit integer (100L = ₹1.00) with tabular numerals so rounding drift never occurs.",
-        "Varavu, Selavu & Contra Offset" to "Record Credit/Varavu for inflows, Debit/Selavu for outflows, and Mutual IOUs with Contacts. Whenever two people owe each other, One-Tap Contra Net-Off cancels the overlapping amount and leaves only the exact net balance.",
-        "Safe UPI & +91 WhatsApp Settlements" to "Opening a UPI deep link or sending a WhatsApp reminder strictly marks open IOUs as 'Awaiting confirmation' — never 'Settled' — until you tap Confirm once money actually arrives.",
-        "10 Unified Theme Packs" to "Switch between Liquid Glass, Neo Bank Dark, Swiss Editorial, Neo Brutalist, Cyberpunk Neon, Luxury Obsidian, and more in Theme Studio with live Home/Contra/Bills previews."
-    )
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Help & Contra Guide") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(topics) { (heading, body) ->
-                ContraCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(heading, style = MaterialTheme.typography.titleMedium)
-                        Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    }
-}
