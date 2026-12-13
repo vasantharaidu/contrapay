@@ -555,7 +555,7 @@ private fun AuthenticatedContraPayShell(
                             showAutoUpdateDialog = true
                         }
                     } else {
-                        viewModel.showMessage("Update ready: ContraPay v$latestTag")
+                        viewModel.showMessage("Update ready: ContraPay ${result.latestRelease.displayVersionLabel}")
                     }
                 }
                 is UpdateCheckState.UpToDate -> {
@@ -1041,7 +1041,7 @@ private fun AuthenticatedContraPayShell(
                                         }
                                     },
                                     onSignOut = safeSignOut,
-                                    updateAvailableVersion = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease?.normalizedVersion,
+                                    updateAvailableVersion = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease?.displayVersionLabel,
                                     autoUpdateEnabled = updatePrefs.autoCheckOnLaunch
                                 )
                             }

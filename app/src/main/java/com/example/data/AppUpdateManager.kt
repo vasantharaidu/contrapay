@@ -47,10 +47,20 @@ data class AppReleaseNote(
     val highlights: List<String>,
     val releaseUrl: String? = null,
     val apkDownloadUrl: String? = null,
-    val isFromRemote: Boolean = false
+    val isFromRemote: Boolean = false,
+    val buildNumber: Int? = null,
+    val isActionsBuild: Boolean = false
 ) {
     val normalizedVersion: String
         get() = AppUpdateManager.normalizeVersion(versionName)
+
+    val displayVersionLabel: String
+        get() = when {
+            isActionsBuild && buildNumber != null -> "Build #$buildNumber"
+            buildNumber != null && !normalizedVersion.endsWith(".$buildNumber") ->
+                "v$normalizedVersion (Build #$buildNumber)"
+            else -> "v$normalizedVersion"
+        }
 }
 
 sealed class UpdateCheckState {
@@ -88,8 +98,10 @@ object AppUpdateManager {
     const val ACTIONS_PAGE_URL = "$REPO_BASE_URL/actions"
     const val COMMITS_PAGE_URL = "$REPO_BASE_URL/commits"
     private const val REPO_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME"
-    private const val RELEASES_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=20"
-    private const val TAGS_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/tags?per_page=15"
+    private const val RELEASES_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=100"
+    private const val RELEASES_ATOM_URL = "$REPO_BASE_URL/releases.atom"
+    private const val TAGS_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/tags?per_page=100"
+    private const val ACTIONS_RUNS_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/actions/runs?status=success&per_page=20"
     private const val COMMITS_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/commits?per_page=10"
 
     val bundledVersionHistory: List<AppReleaseNote> = listOf(
@@ -205,19 +217,21 @@ object AppUpdateManager {
 
     fun currentInstalledVersion(): String = BuildConfig.VERSION_NAME
 
+    fun currentInstalledVersionCode(): Int = BuildConfig.VERSION_CODE
+
     fun normalizeVersion(raw: String): String =
         raw.trim().removePrefix("v").removePrefix("V")
 
     /**
-     * Compares two semantic version strings (e.g. "v1.6.0" vs "1.5.2" or "1.10.0" vs "1.9.0").
+     * Compares two semantic version strings (e.g. "v1.6.24" vs "1.6.23" or "1.8.0+24" vs "1.8.0+23").
      * Returns > 0 if [a] is newer than [b], < 0 if older, 0 if equal.
      */
     fun compareVersions(a: String, b: String): Int {
         val partsA = normalizeVersion(a)
-            .split(".", "-", "_")
+            .split(".", "-", "_", "+", " ", "(", ")")
             .mapNotNull { seg -> seg.filter { it.isDigit() }.toIntOrNull() }
         val partsB = normalizeVersion(b)
-            .split(".", "-", "_")
+            .split(".", "-", "_", "+", " ", "(", ")")
             .mapNotNull { seg -> seg.filter { it.isDigit() }.toIntOrNull() }
 
         val maxLen = maxOf(partsA.size, partsB.size, 3)
@@ -227,6 +241,82 @@ object AppUpdateManager {
             if (va != vb) return va.compareTo(vb)
         }
         return 0
+    }
+
+    /**
+     * Determines whether [remote] is strictly newer than the installed app version / build number.
+     * Supports both formal GitHub Releases/Tags (semantic version + optional buildNumber)
+     * and GitHub Actions APK builds (compared directly against BuildConfig.VERSION_CODE).
+     */
+    fun isRemoteNewer(
+        remote: AppReleaseNote,
+        currentVersion: String,
+        currentVersionCode: Int
+    ): Boolean {
+        if (remote.isActionsBuild) {
+            val remoteBuild = remote.buildNumber ?: return false
+            return remoteBuild > currentVersionCode
+        }
+        val versionCmp = compareVersions(remote.versionName, currentVersion)
+        if (versionCmp > 0) return true
+        if (versionCmp == 0 && remote.buildNumber != null && remote.buildNumber > currentVersionCode) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Picks the best available update candidate from discovered remote releases/tags and Actions runs.
+     * Prefers formal GitHub Releases (with direct .apk attachment) over Actions workflow build links.
+     */
+    fun selectBestUpdateCandidate(
+        releasesAndTags: List<AppReleaseNote>,
+        actionsBuilds: List<AppReleaseNote>,
+        currentVersion: String,
+        currentVersionCode: Int
+    ): AppReleaseNote? {
+        val newestRelease = releasesAndTags.maxWithOrNull { x, y ->
+            val cmp = compareVersions(x.versionName, y.versionName)
+            if (cmp != 0) cmp
+            else (x.buildNumber ?: 0).compareTo(y.buildNumber ?: 0)
+        }
+        val newestAction = actionsBuilds
+            .filter { it.buildNumber != null }
+            .maxByOrNull { it.buildNumber ?: 0 }
+
+        val releaseIsNewer = newestRelease != null &&
+            isRemoteNewer(newestRelease, currentVersion, currentVersionCode)
+        val actionIsNewer = newestAction != null &&
+            isRemoteNewer(newestAction, currentVersion, currentVersionCode)
+
+        return when {
+            releaseIsNewer && actionIsNewer -> {
+                val relBuild = newestRelease.buildNumber
+                    ?: extractBuildHint(newestRelease.versionName, newestRelease.title)
+                val actBuild = newestAction.buildNumber ?: 0
+                // If an Actions build is strictly ahead of the latest published Release (e.g. build 24 vs release 23),
+                // surface the newer build; otherwise prefer the Release with direct APK download.
+                if (relBuild != null && actBuild > relBuild) newestAction else newestRelease
+            }
+            releaseIsNewer -> newestRelease
+            actionIsNewer -> newestAction
+            else -> null
+        }
+    }
+
+    internal fun extractBuildHint(versionName: String, title: String = ""): Int? {
+        val titleMatch = Regex("""(?:build|run)\s*#?\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(title)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        if (titleMatch != null) return titleMatch
+
+        val segments = normalizeVersion(versionName)
+            .split(".", "-", "_", "+", " ", "(", ")")
+            .mapNotNull { seg -> seg.filter { it.isDigit() }.toIntOrNull() }
+        // e.g. 1.6.24 or 1.8.24 -> 24 when 3+ segments and patch >= 10
+        return if (segments.size >= 3 && segments.last() > 0) segments.last() else null
     }
 
     fun isVerifiedContraPayUrl(url: String?): Boolean {
@@ -260,84 +350,243 @@ object AppUpdateManager {
     }
 
     suspend fun checkForUpdates(
-        currentVersion: String = currentInstalledVersion()
+        currentVersion: String = currentInstalledVersion(),
+        currentVersionCode: Int = currentInstalledVersionCode()
     ): UpdateCheckState = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        var hadAnyRemoteSuccess = false
+        var hadRateLimit = false
         var hadNetworkFailure = false
-        val collectedRemote = mutableListOf<AppReleaseNote>()
+        val collectedReleases = mutableListOf<AppReleaseNote>()
+        val collectedActionsBuilds = mutableListOf<AppReleaseNote>()
 
-        // 1. Try official GitHub Releases API (gracefully tolerates 403 rate-limit / 404 private repo)
+        // 1. Official GitHub Releases API (up to 100 releases, includes direct .apk download URLs)
         runCatching { fetchGitHubReleases() }
-            .onSuccess { collectedRemote.addAll(it) }
+            .onSuccess { list ->
+                if (list != null) {
+                    hadAnyRemoteSuccess = true
+                    collectedReleases.addAll(list)
+                }
+            }
             .onFailure { err ->
-                if (err is java.io.IOException) hadNetworkFailure = true
+                if (err.message?.contains("403") == true) hadRateLimit = true
+                hadNetworkFailure = true
             }
 
-        // 2. Fallback: zero-rate-limit GitHub latest release redirect (never hits the 60/hr API cap)
-        if (collectedRemote.isEmpty()) {
+        // 2. Zero-rate-limit GitHub Releases Atom feed (works even under 60/hr API rate limit and includes prereleases)
+        if (collectedReleases.isEmpty()) {
+            runCatching { fetchReleasesViaAtomFeed() }
+                .onSuccess { list ->
+                    if (list != null) {
+                        hadAnyRemoteSuccess = true
+                        collectedReleases.addAll(list)
+                    }
+                }
+                .onFailure { hadNetworkFailure = true }
+        }
+
+        // 3. Zero-rate-limit GitHub /releases/latest redirect fallback
+        if (collectedReleases.isEmpty()) {
             runCatching { fetchLatestReleaseViaRedirect() }
                 .onSuccess { latest ->
-                    if (latest != null) collectedRemote.add(latest)
-                    hadNetworkFailure = false
+                    if (latest != null) {
+                        hadAnyRemoteSuccess = true
+                        collectedReleases.add(latest)
+                    }
                 }
-                .onFailure { err ->
-                    if (err is java.io.IOException) hadNetworkFailure = true
-                }
+                .onFailure { hadNetworkFailure = true }
         }
 
-        // 3. Fallback: check git tags if a version tag exists without a formal GitHub Release
-        if (collectedRemote.isEmpty()) {
+        // 4. Git Tags API (up to 100 tags) if a version tag exists without a formal GitHub Release
+        if (collectedReleases.isEmpty()) {
             runCatching { fetchGitHubTags() }
                 .onSuccess { tags ->
-                    collectedRemote.addAll(tags)
-                    if (tags.isNotEmpty()) hadNetworkFailure = false
+                    if (tags != null) {
+                        hadAnyRemoteSuccess = true
+                        collectedReleases.addAll(tags)
+                    }
                 }
                 .onFailure { err ->
-                    if (err is java.io.IOException) hadNetworkFailure = true
+                    if (err.message?.contains("403") == true) hadRateLimit = true
+                    hadNetworkFailure = true
                 }
         }
 
-        val merged = mergeReleaseHistories(collectedRemote, bundledVersionHistory)
-        val newestRemote = collectedRemote.maxWithOrNull { x, y ->
-            compareVersions(x.versionName, y.versionName)
-        }
+        // 5. Also check latest successful GitHub Actions APK builds so a newer build (e.g. Build #24
+        //    vs installed Build #23) is detected even before a formal GitHub Release is published.
+        runCatching { fetchSuccessfulActionsBuilds() }
+            .onSuccess { runs ->
+                if (runs != null) {
+                    hadAnyRemoteSuccess = true
+                    collectedActionsBuilds.addAll(runs)
+                }
+            }
+            .onFailure { err ->
+                if (err.message?.contains("403") == true) hadRateLimit = true
+            }
 
-        if (newestRemote != null && compareVersions(newestRemote.versionName, currentVersion) > 0) {
+        val merged = mergeReleaseHistories(collectedReleases, bundledVersionHistory)
+        val bestUpdate = selectBestUpdateCandidate(
+            releasesAndTags = collectedReleases,
+            actionsBuilds = collectedActionsBuilds,
+            currentVersion = currentVersion,
+            currentVersionCode = currentVersionCode
+        )
+
+        if (bestUpdate != null) {
             return@withContext UpdateCheckState.UpdateAvailable(
                 currentVersion = currentVersion,
-                latestRelease = newestRemote,
+                latestRelease = bestUpdate,
                 history = merged,
                 checkedAtMillis = now
             )
         }
 
-        if (newestRemote != null) {
+        val newestRemoteRelease = collectedReleases.maxWithOrNull { x, y ->
+            compareVersions(x.versionName, y.versionName)
+        }
+        val newestActionBuild = collectedActionsBuilds.maxByOrNull { it.buildNumber ?: 0 }
+
+        if (hadAnyRemoteSuccess) {
+            val latestLabel = newestRemoteRelease?.normalizedVersion
+                ?: newestActionBuild?.buildNumber?.let { "Build #$it" }
+                ?: normalizeVersion(currentVersion)
             return@withContext UpdateCheckState.UpToDate(
                 currentVersion = currentVersion,
-                latestVersion = newestRemote.normalizedVersion,
+                latestVersion = latestLabel,
                 history = merged,
                 checkedAtMillis = now,
-                detailNote = "You are running the latest version of ContraPay (v${normalizeVersion(currentVersion)})."
+                detailNote = "You are running the latest version of ContraPay (v${normalizeVersion(currentVersion)}, Build #$currentVersionCode)."
             )
         }
 
-        if (hadNetworkFailure) {
-            return@withContext UpdateCheckState.Error(
-                message = "Could not reach the update server. Check your internet connection and tap Check for Updates Now.",
-                currentVersion = currentVersion,
-                history = bundledVersionHistory,
-                checkedAtMillis = now
-            )
+        val errorMsg = when {
+            hadRateLimit -> "Update server rate limit reached temporarily. Please wait a minute and tap Check for Updates Now."
+            hadNetworkFailure -> "Could not reach the update server. Check your internet connection and tap Check for Updates Now."
+            else -> "Unable to verify the latest release right now. Please tap Check for Updates Now to retry."
         }
-
-        // Network succeeded cleanly; no newer release published yet beyond the installed version
-        UpdateCheckState.UpToDate(
+        UpdateCheckState.Error(
+            message = errorMsg,
             currentVersion = currentVersion,
-            latestVersion = normalizeVersion(currentVersion),
             history = merged,
-            checkedAtMillis = now,
-            detailNote = "You are running the latest available version of ContraPay (v${normalizeVersion(currentVersion)})."
+            checkedAtMillis = now
         )
+    }
+
+    /**
+     * Zero-rate-limit fallback: parses GitHub's public Atom feed (/releases.atom).
+     * Never hits the 60/hr unauthenticated GitHub REST API cap and includes prereleases.
+     */
+    private fun fetchReleasesViaAtomFeed(): List<AppReleaseNote>? {
+        val conn = (URL(RELEASES_ATOM_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("Accept", "application/atom+xml, application/xml, text/xml")
+            setRequestProperty("User-Agent", "ContraPay-Android/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val xml = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                parseReleasesAtom(xml)
+            } else if (code == 404) {
+                null
+            } else {
+                throw IllegalStateException("Atom feed responded with HTTP $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun parseReleasesAtom(xml: String): List<AppReleaseNote> {
+        if (xml.isBlank()) return emptyList()
+        val entryRegex = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL))
+        val linkRegex = Regex("""<link[^>]*href="([^"]+/releases/tag/([^"]+))"[^>]*/?>""")
+        val titleRegex = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL))
+        val updatedRegex = Regex("<updated>(.*?)</updated>")
+
+        val results = mutableListOf<AppReleaseNote>()
+        entryRegex.findAll(xml).forEach { match ->
+            val block = match.groupValues[1]
+            val linkMatch = linkRegex.find(block) ?: return@forEach
+            val href = linkMatch.groupValues[1].trim()
+            val rawTag = linkMatch.groupValues[2].substringBefore("?").trim()
+            if (rawTag.isBlank() || !rawTag.any { it.isDigit() }) return@forEach
+
+            val rawTitle = titleRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                .replace("&amp;", "&")
+                .ifBlank { "ContraPay $rawTag" }
+            val updatedRaw = updatedRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val dateLabel = if (updatedRaw.length >= 10) updatedRaw.substring(0, 10) else "Published"
+            val safeUrl = if (isVerifiedContraPayUrl(href)) href else "$REPO_BASE_URL/releases/tag/$rawTag"
+
+            results.add(
+                AppReleaseNote(
+                    versionName = normalizeVersion(rawTag),
+                    releaseDate = dateLabel,
+                    title = rawTitle,
+                    highlights = listOf("Official release $rawTag ready to download."),
+                    releaseUrl = safeUrl,
+                    apkDownloadUrl = null,
+                    isFromRemote = true,
+                    buildNumber = extractBuildHint(rawTag, rawTitle)
+                )
+            )
+        }
+        return results
+    }
+
+    private fun fetchSuccessfulActionsBuilds(): List<AppReleaseNote>? {
+        val body = httpGetJson(ACTIONS_RUNS_API_URL) ?: return null
+        return parseActionsRunsJson(body)
+    }
+
+    internal fun parseActionsRunsJson(body: String): List<AppReleaseNote> {
+        if (body.isBlank()) return emptyList()
+        val root = JSONObject(body)
+        val runs = root.optJSONArray("workflow_runs") ?: return emptyList()
+        val results = mutableListOf<AppReleaseNote>()
+        for (i in 0 until runs.length()) {
+            val obj = runs.optJSONObject(i) ?: continue
+            val conclusion = obj.optString("conclusion", "").trim()
+            if (!conclusion.equals("success", ignoreCase = true)) continue
+            val runNumber = obj.optInt("run_number", 0)
+            if (runNumber <= 0) continue
+            val workflowName = obj.optString("name", "").trim()
+            val isApkWorkflow = workflowName.isBlank() ||
+                workflowName.contains("apk", ignoreCase = true) ||
+                workflowName.contains("build", ignoreCase = true) ||
+                workflowName.contains("contrapay", ignoreCase = true)
+            if (!isApkWorkflow) continue
+
+            val htmlUrl = obj.optString("html_url", "").takeIf { isVerifiedContraPayUrl(it) } ?: ACTIONS_PAGE_URL
+            val updatedRaw = obj.optString("updated_at", "").trim()
+            val dateLabel = if (updatedRaw.length >= 10) updatedRaw.substring(0, 10) else "Latest Build"
+            val commitMsg = obj.optJSONObject("head_commit")
+                ?.optString("message", "")
+                ?.lineSequence()
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+                .ifBlank { "Latest ContraPay build #$runNumber" }
+
+            results.add(
+                AppReleaseNote(
+                    versionName = "Build #$runNumber",
+                    releaseDate = dateLabel,
+                    title = "ContraPay Build #$runNumber",
+                    highlights = listOf(commitMsg),
+                    releaseUrl = htmlUrl,
+                    apkDownloadUrl = null,
+                    isFromRemote = true,
+                    buildNumber = runNumber,
+                    isActionsBuild = true
+                )
+            )
+        }
+        return results
     }
 
     /**
@@ -366,7 +615,8 @@ object AppUpdateManager {
                         highlights = listOf("Latest official release $tag ready to download."),
                         releaseUrl = safeUrl,
                         apkDownloadUrl = null,
-                        isFromRemote = true
+                        isFromRemote = true,
+                        buildNumber = extractBuildHint(tag)
                     )
                 } else {
                     null
@@ -399,8 +649,8 @@ object AppUpdateManager {
             val pushedRaw = repoObj?.optString("pushed_at").orEmpty().trim()
             val pushedLabel = if (pushedRaw.length >= 16) pushedRaw.substring(0, 16).replace("T", " ") + " UTC" else "Synced"
 
-            val releases = runCatching { fetchGitHubReleases() }.getOrDefault(emptyList())
-            val tags = runCatching { fetchGitHubTags() }.getOrDefault(emptyList())
+            val releases = runCatching { fetchGitHubReleases() }.getOrNull().orEmpty()
+            val tags = runCatching { fetchGitHubTags() }.getOrNull().orEmpty()
             val commits = runCatching { fetchGitHubCommits() }.getOrDefault(emptyList())
 
             GitHubRepoOverview(
@@ -452,8 +702,8 @@ object AppUpdateManager {
         return result
     }
 
-    private fun fetchGitHubReleases(): List<AppReleaseNote> {
-        val body = httpGetJson(RELEASES_API_URL) ?: return emptyList()
+    private fun fetchGitHubReleases(): List<AppReleaseNote>? {
+        val body = httpGetJson(RELEASES_API_URL) ?: return null
         val arr = JSONArray(body)
         val result = mutableListOf<AppReleaseNote>()
         for (i in 0 until arr.length()) {
@@ -491,15 +741,16 @@ object AppUpdateManager {
                     highlights = highlights.ifEmpty { listOf("Official GitHub release $tag.") },
                     releaseUrl = htmlUrl,
                     apkDownloadUrl = apkUrl,
-                    isFromRemote = true
+                    isFromRemote = true,
+                    buildNumber = extractBuildHint(tag, name)
                 )
             )
         }
         return result
     }
 
-    private fun fetchGitHubTags(): List<AppReleaseNote> {
-        val body = httpGetJson(TAGS_API_URL) ?: return emptyList()
+    private fun fetchGitHubTags(): List<AppReleaseNote>? {
+        val body = httpGetJson(TAGS_API_URL) ?: return null
         val arr = JSONArray(body)
         val result = mutableListOf<AppReleaseNote>()
         for (i in 0 until arr.length()) {
@@ -514,7 +765,8 @@ object AppUpdateManager {
                     highlights = listOf("Tagged build $tag available in repository releases / Actions."),
                     releaseUrl = "$REPO_BASE_URL/releases/tag/$tag",
                     apkDownloadUrl = null,
-                    isFromRemote = true
+                    isFromRemote = true,
+                    buildNumber = extractBuildHint(tag)
                 )
             )
         }

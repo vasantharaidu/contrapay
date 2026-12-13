@@ -158,8 +158,8 @@ fun AppUpdateSubScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "ContraPay v$currentVersion",
-                                        style = MaterialTheme.typography.titleLarge,
+                                        text = "ContraPay v$currentVersion (Build #${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
@@ -206,7 +206,7 @@ fun AppUpdateSubScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "New Version Available: v${latest.normalizedVersion}",
+                                        text = "New Version Available: ${latest.displayVersionLabel}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -231,7 +231,7 @@ fun AppUpdateSubScreen(
                                     ) {
                                         Icon(Icons.Default.CloudDownload, contentDescription = null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Download v${latest.normalizedVersion} Update")
+                                        Text("Download ${latest.displayVersionLabel} Update")
                                     }
                                 }
                             }
@@ -392,11 +392,11 @@ fun UpdateAvailableDialog(
                 tint = MaterialTheme.colorScheme.primary
             )
         },
-        title = { Text("Update Available: v${latestRelease.normalizedVersion}") },
+        title = { Text("Update Available: ${latestRelease.displayVersionLabel}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "You are on v$currentVersion. A newer version of ContraPay (v${latestRelease.normalizedVersion}) is available to download and install.",
+                    text = "You are on v$currentVersion (Build #${BuildConfig.VERSION_CODE}). A newer version of ContraPay (${latestRelease.displayVersionLabel}) is available to download and install.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }

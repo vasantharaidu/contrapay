@@ -242,9 +242,9 @@ fun ProfileScreen(
                 icon = Icons.Default.SystemUpdate,
                 title = "App Update",
                 subtitle = if (updateAvailableVersion != null) {
-                    "Update ready: v$updateAvailableVersion • Installed v${BuildConfig.VERSION_NAME}"
+                    "Update ready: $updateAvailableVersion • Installed v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
                 } else {
-                    "v${BuildConfig.VERSION_NAME} • ${if (autoUpdateEnabled) "Auto-check ON" else "Manual update mode"}"
+                    "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE}) • ${if (autoUpdateEnabled) "Auto-check ON" else "Manual update mode"}"
                 },
                 badge = if (updateAvailableVersion != null) "Update" else "v${BuildConfig.VERSION_NAME}",
                 badgeTone = if (updateAvailableVersion != null) BadgeTone.AWAITING else BadgeTone.NEUTRAL,
