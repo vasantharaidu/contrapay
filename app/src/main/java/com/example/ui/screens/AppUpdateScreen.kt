@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -28,8 +32,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.AppReleaseNote
 import com.example.data.AppUpdateManager
+import com.example.data.InAppUpdateMode
+import com.example.data.PlayInAppUpdateState
 import com.example.data.UpdateCheckState
 import com.example.data.UpdatePreferences
 import com.example.ui.components.BadgeTone
@@ -60,15 +70,19 @@ import java.util.Locale
 
 /**
  * Clean regular-user App Update screen.
- * Shows only installed app version, auto/manual update check controls, and update download CTA.
- * Version history and repository/build details are restricted strictly to the Admin Console.
+ * Supports official Google Play In-App Updates (Automatic Immediate & Manual Flexible) with live
+ * in-app progress and one-tap Restart & Install, plus Play-compliant fallback for sideloaded builds.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppUpdateSubScreen(
     updateState: UpdateCheckState,
+    playUpdateState: PlayInAppUpdateState,
     updatePrefs: UpdatePreferences,
     onCheckNow: () -> Unit,
+    onStartInAppUpdate: (InAppUpdateMode) -> Unit,
+    onCompleteFlexibleInstall: () -> Unit,
+    onSelectInstallMode: (InAppUpdateMode) -> Unit,
     onToggleAutoCheck: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit
@@ -77,12 +91,13 @@ fun AppUpdateSubScreen(
     val timeFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US) }
 
     LaunchedEffect(Unit) {
-        if (updateState is UpdateCheckState.Idle) {
+        if (updateState is UpdateCheckState.Idle && playUpdateState is PlayInAppUpdateState.Idle) {
             onCheckNow()
         }
     }
 
     val currentVersion = BuildConfig.VERSION_NAME
+    val isChecking = updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking
     val lastCheckedLabel = remember(updatePrefs.lastCheckedMillis, updateState) {
         val ts = when (updateState) {
             is UpdateCheckState.UpToDate -> updateState.checkedAtMillis
@@ -109,7 +124,7 @@ fun AppUpdateSubScreen(
                 actions = {
                     IconButton(
                         onClick = onCheckNow,
-                        enabled = updateState !is UpdateCheckState.Checking,
+                        enabled = !isChecking,
                         modifier = Modifier.testTag("app_update_refresh_action")
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Check for Updates")
@@ -140,7 +155,8 @@ fun AppUpdateSubScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -169,146 +185,189 @@ fun AppUpdateSubScreen(
                                     )
                                 }
                             }
-                            when (updateState) {
-                                is UpdateCheckState.UpdateAvailable -> SemanticStatusPill(
-                                    label = "Update Ready",
-                                    tone = BadgeTone.AWAITING
-                                )
-                                is UpdateCheckState.UpToDate -> SemanticStatusPill(
-                                    label = "Latest",
-                                    tone = BadgeTone.RECEIVABLE
-                                )
-                                is UpdateCheckState.Checking -> SemanticStatusPill(
-                                    label = "Checking",
-                                    tone = BadgeTone.CONTRA
-                                )
-                                is UpdateCheckState.Error -> SemanticStatusPill(
-                                    label = "Retry",
-                                    tone = BadgeTone.OWED
-                                )
-                                UpdateCheckState.Idle -> SemanticStatusPill(
-                                    label = "Installed",
-                                    tone = BadgeTone.NEUTRAL
-                                )
+                            Spacer(Modifier.width(8.dp))
+                            when {
+                                playUpdateState is PlayInAppUpdateState.DownloadedReadyToInstall ->
+                                    SemanticStatusPill(label = "Install Ready", tone = BadgeTone.RECEIVABLE)
+                                playUpdateState is PlayInAppUpdateState.Downloading ->
+                                    SemanticStatusPill(label = "Downloading", tone = BadgeTone.CONTRA)
+                                playUpdateState is PlayInAppUpdateState.Installing ->
+                                    SemanticStatusPill(label = "Installing", tone = BadgeTone.CONTRA)
+                                playUpdateState is PlayInAppUpdateState.ReadyToUpdate ->
+                                    SemanticStatusPill(label = "In-App Update", tone = BadgeTone.AWAITING)
+                                updateState is UpdateCheckState.UpdateAvailable ->
+                                    SemanticStatusPill(label = "Update Ready", tone = BadgeTone.AWAITING)
+                                isChecking ->
+                                    SemanticStatusPill(label = "Checking", tone = BadgeTone.CONTRA)
+                                playUpdateState is PlayInAppUpdateState.UpToDateOnPlay || updateState is UpdateCheckState.UpToDate ->
+                                    SemanticStatusPill(label = "Latest", tone = BadgeTone.RECEIVABLE)
+                                updateState is UpdateCheckState.Error || playUpdateState is PlayInAppUpdateState.Failed ->
+                                    SemanticStatusPill(label = "Retry", tone = BadgeTone.OWED)
+                                else ->
+                                    SemanticStatusPill(label = "Installed", tone = BadgeTone.NEUTRAL)
                             }
                         }
 
-                        // Live status banner
-                        when (updateState) {
-                            is UpdateCheckState.UpdateAvailable -> {
-                                val latest = updateState.latestRelease
+                        // Native Google Play In-App Update states take priority when available
+                        when (playUpdateState) {
+                            is PlayInAppUpdateState.ReadyToUpdate -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
                                         .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "New Version Available: ${latest.displayVersionLabel}",
+                                        text = "In-App Update Ready (Build #${playUpdateState.availableVersionCode})",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Text(
-                                        text = "A newer version of ContraPay is ready to install with the latest improvements and fixes.",
+                                        text = "Install directly inside ContraPay — no separate file download required.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    val primaryLabel = if (updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE) {
+                                        "Update Automatically Inside App"
+                                    } else {
+                                        "Download & Install Inside App"
+                                    }
+                                    Button(
+                                        onClick = { onStartInAppUpdate(updatePrefs.installMode) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("start_in_app_update_button")
+                                    ) {
+                                        Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(primaryLabel)
+                                    }
+                                    if (playUpdateState.immediateAllowed && playUpdateState.flexibleAllowed) {
+                                        val altMode = if (updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE) {
+                                            InAppUpdateMode.MANUAL_FLEXIBLE
+                                        } else {
+                                            InAppUpdateMode.AUTOMATIC_IMMEDIATE
+                                        }
+                                        val altLabel = if (altMode == InAppUpdateMode.MANUAL_FLEXIBLE) {
+                                            "Download in Background (Manual Install)"
+                                        } else {
+                                            "Install Immediately Now"
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onStartInAppUpdate(altMode) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("start_alt_in_app_update_button")
+                                        ) {
+                                            Text(altLabel)
+                                        }
+                                    }
+                                }
+                            }
+
+                            is PlayInAppUpdateState.Downloading -> {
+                                val pct = (playUpdateState.progressFraction * 100f).toInt()
+                                val downloadedMb = playUpdateState.bytesDownloaded / (1024f * 1024f)
+                                val totalMb = playUpdateState.totalBytesToDownload / (1024f * 1024f)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (playUpdateState.totalBytesToDownload > 0L) {
+                                            "Downloading update inside app… $pct% (%.1f / %.1f MB)".format(Locale.US, downloadedMb, totalMb)
+                                        } else {
+                                            "Starting in-app download…"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (playUpdateState.totalBytesToDownload > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { playUpdateState.progressFraction },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Text(
+                                        text = "You can continue using ContraPay while the update downloads.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            PlayInAppUpdateState.DownloadedReadyToInstall -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Update Downloaded & Ready to Install",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Tap below to finish updating right inside ContraPay. Your data stays safe.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Button(
-                                        onClick = {
-                                            val targetUrl = latest.apkDownloadUrl
-                                                ?: latest.releaseUrl
-                                                ?: AppUpdateManager.RELEASES_PAGE_URL
-                                            AppUpdateManager.openVerifiedUpdateUrl(context, targetUrl)
-                                                .onFailure { onShowMessage("Could not open update download link") }
-                                        },
+                                        onClick = onCompleteFlexibleInstall,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(48.dp)
-                                            .testTag("download_latest_update_button")
+                                            .testTag("complete_flexible_update_button")
                                     ) {
-                                        Icon(Icons.Default.CloudDownload, contentDescription = null)
+                                        Icon(Icons.Default.RestartAlt, contentDescription = null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Download ${latest.displayVersionLabel} Update")
+                                        Text("Restart & Install Update Now")
                                     }
                                 }
                             }
-                            is UpdateCheckState.UpToDate -> {
+
+                            PlayInAppUpdateState.Installing -> {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "You're up to date!",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = updateState.detailNote,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                            is UpdateCheckState.Error -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                    Text(
-                                        text = updateState.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
-                                    )
-                                }
-                            }
-                            UpdateCheckState.Checking -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
+                                        .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.5.dp
-                                    )
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
                                     Text(
-                                        text = "Checking for updates…",
+                                        text = "Installing update… ContraPay will restart automatically.",
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
                             }
-                            UpdateCheckState.Idle -> {
-                                Text(
-                                    text = "Tap Check for Updates below to make sure you have the latest version of ContraPay.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                            else -> {
+                                // Show remote update check state (for Play up-to-date or sideloaded builds)
+                                RemoteUpdateStatusBanner(
+                                    updateState = updateState,
+                                    playUpdateState = playUpdateState,
+                                    onOpenVerifiedLink = { url ->
+                                        AppUpdateManager.openVerifiedUpdateUrl(context, url)
+                                            .onFailure { onShowMessage("Could not open update link") }
+                                    }
                                 )
                             }
                         }
@@ -316,7 +375,9 @@ fun AppUpdateSubScreen(
                         // Manual Check Button
                         Button(
                             onClick = onCheckNow,
-                            enabled = updateState !is UpdateCheckState.Checking,
+                            enabled = !isChecking &&
+                                playUpdateState !is PlayInAppUpdateState.Downloading &&
+                                playUpdateState !is PlayInAppUpdateState.Installing,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
@@ -325,15 +386,51 @@ fun AppUpdateSubScreen(
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (updateState is UpdateCheckState.Checking) "Checking…"
-                                else "Check for Updates Now"
+                                if (isChecking) "Checking…" else "Check for Updates Now"
                             )
                         }
                     }
                 }
             }
 
-            // 2. Auto-Update vs Manual-Update Mode Toggle Card
+            // 2. In-App Update Method Selector (Automatic Immediate vs Manual Flexible)
+            item(key = "install_mode_card") {
+                ContraCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "In-App Update Installation Mode",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Choose how ContraPay applies official Google Play updates directly inside the app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        InstallModeOptionRow(
+                            title = "Automatic Update (Immediate)",
+                            subtitle = "Automatically updates and restarts inside the app as soon as a new version is available.",
+                            selected = updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE,
+                            testTag = "update_mode_auto",
+                            onClick = { onSelectInstallMode(InAppUpdateMode.AUTOMATIC_IMMEDIATE) }
+                        )
+
+                        InstallModeOptionRow(
+                            title = "Manual In-App Install (Flexible)",
+                            subtitle = "Downloads quietly in the background inside the app, then prompts you to tap Restart & Install when ready.",
+                            selected = updatePrefs.installMode == InAppUpdateMode.MANUAL_FLEXIBLE,
+                            testTag = "update_mode_manual",
+                            onClick = { onSelectInstallMode(InAppUpdateMode.MANUAL_FLEXIBLE) }
+                        )
+                    }
+                }
+            }
+
+            // 3. Auto-Check Toggle Card
             item(key = "auto_update_toggle_card") {
                 ContraCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -356,9 +453,9 @@ fun AppUpdateSubScreen(
                             )
                             Text(
                                 text = if (updatePrefs.autoCheckOnLaunch) {
-                                    "Auto mode active: ContraPay checks for updates automatically when opened."
+                                    "Auto check active: ContraPay checks for updates automatically when opened."
                                 } else {
-                                    "Manual mode active: Updates are checked only when you tap Check for Updates Now."
+                                    "Manual check active: Updates are checked only when you tap Check for Updates Now."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -377,9 +474,260 @@ fun AppUpdateSubScreen(
 }
 
 @Composable
+private fun InstallModeOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = onClick
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteUpdateStatusBanner(
+    updateState: UpdateCheckState,
+    playUpdateState: PlayInAppUpdateState,
+    onOpenVerifiedLink: (String) -> Unit
+) {
+    when {
+        playUpdateState is PlayInAppUpdateState.UpToDateOnPlay && updateState !is UpdateCheckState.UpdateAvailable -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                    Text(
+                        text = "You're up to date!",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Google Play confirms you are running the latest version of ContraPay.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        updateState is UpdateCheckState.UpdateAvailable -> {
+            val latest = updateState.latestRelease
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "New Version Available: ${latest.displayVersionLabel}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "A newer version of ContraPay is ready to install with the latest improvements and fixes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Direct one-tap installation inside the app activates when installed from Google Play. For this direct build, tapping below opens the verified release so Android updates ContraPay in place without losing your data.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        val targetUrl = latest.apkDownloadUrl
+                            ?: latest.releaseUrl
+                            ?: AppUpdateManager.RELEASES_PAGE_URL
+                        onOpenVerifiedLink(targetUrl)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("download_latest_update_button")
+                ) {
+                    Icon(Icons.Default.CloudDownload, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open ${latest.displayVersionLabel} Update")
+                }
+            }
+        }
+
+        updateState is UpdateCheckState.UpToDate -> {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column {
+                        Text(
+                            text = "You're up to date!",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = updateState.detailNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
+                    Text(
+                        text = playUpdateState.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        updateState is UpdateCheckState.Error -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = updateState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
+
+        updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.5.dp
+                )
+                Text(
+                    text = "Checking for updates…",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+
+        else -> {
+            Text(
+                text = "Tap Check for Updates below to make sure you have the latest version of ContraPay.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 fun UpdateAvailableDialog(
     currentVersion: String,
     latestRelease: AppReleaseNote,
+    isNativeInAppSupported: Boolean = false,
     onUpdateNow: () -> Unit,
     onLater: () -> Unit
 ) {
@@ -396,7 +744,11 @@ fun UpdateAvailableDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "You are on v$currentVersion (Build #${BuildConfig.VERSION_CODE}). A newer version of ContraPay (${latestRelease.displayVersionLabel}) is available to download and install.",
+                    text = if (isNativeInAppSupported) {
+                        "You are on v$currentVersion (Build #${BuildConfig.VERSION_CODE}). Update directly inside ContraPay without downloading a separate file."
+                    } else {
+                        "You are on v$currentVersion (Build #${BuildConfig.VERSION_CODE}). A newer version of ContraPay (${latestRelease.displayVersionLabel}) is available to install."
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
@@ -406,15 +758,61 @@ fun UpdateAvailableDialog(
                 onClick = onUpdateNow,
                 modifier = Modifier.testTag("dialog_update_now_button")
             ) {
-                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(
+                    if (isNativeInAppSupported) Icons.Default.SystemUpdate else Icons.Default.CloudDownload,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(Modifier.width(6.dp))
-                Text("Update Now")
+                Text(if (isNativeInAppSupported) "Update In-App" else "Update Now")
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onLater,
                 modifier = Modifier.testTag("dialog_update_later_button")
+            ) {
+                Text("Later")
+            }
+        }
+    )
+}
+
+@Composable
+fun FlexibleUpdateReadyDialog(
+    onRestartAndInstall: () -> Unit,
+    onLater: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onLater,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.RestartAlt,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Update Ready to Install") },
+        text = {
+            Text(
+                text = "The latest ContraPay update has finished downloading inside the app. Restart now to apply it.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onRestartAndInstall,
+                modifier = Modifier.testTag("dialog_restart_install_button")
+            ) {
+                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Restart & Install")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onLater,
+                modifier = Modifier.testTag("dialog_restart_later_button")
             ) {
                 Text("Later")
             }
