@@ -69,11 +69,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.AppUpdateManager
 import com.example.data.ContraContact
 import com.example.data.ContraPayRepository
 import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
 import com.example.data.ThemePreferencesStore
+import com.example.data.UpdateCheckState
+import com.example.data.UpdatePreferences
+import com.example.data.UpdatePreferencesStore
 import com.example.domain.ScannedExpenseDraft
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
@@ -93,6 +97,7 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfileSubScreen
 import com.example.ui.screens.ScanExpenseScreen
 import com.example.ui.screens.ThemeStudioScreen
+import com.example.ui.screens.UpdateAvailableDialog
 import com.example.ui.theme.ActiveThemeConfig
 import com.example.ui.theme.ContraPayAppTheme
 import com.example.ui.theme.LocalContraSurfaceTokens
@@ -101,6 +106,7 @@ import com.example.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -198,6 +204,54 @@ private fun AuthenticatedContraPayShell(
     var preselectedContact by remember { mutableStateOf<ContraContact?>(null) }
     var preselectedBudget by remember { mutableStateOf<MonthlyBudget?>(null) }
 
+    // App Update checker (Auto-check on launch + Manual check + Version History)
+    val updateStore = remember(context) { UpdatePreferencesStore(context.applicationContext) }
+    val updatePrefs by updateStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = UpdatePreferences())
+    var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+    var showAutoUpdateDialog by remember { mutableStateOf(false) }
+    var hasAutoCheckedOnLaunch by remember { mutableStateOf(false) }
+
+    val triggerUpdateCheck: (Boolean) -> Unit = { isAutoLaunch ->
+        scope.launch {
+            updateCheckState = UpdateCheckState.Checking
+            val result = AppUpdateManager.checkForUpdates()
+            updateCheckState = result
+            if (result !is UpdateCheckState.Error) {
+                updateStore.recordCheckTimestamp()
+            }
+            when (result) {
+                is UpdateCheckState.UpdateAvailable -> {
+                    val latestTag = result.latestRelease.normalizedVersion
+                    if (isAutoLaunch) {
+                        if (latestTag != updatePrefs.dismissedVersionTag) {
+                            showAutoUpdateDialog = true
+                        }
+                    } else {
+                        viewModel.showMessage("Update ready: ContraPay v$latestTag")
+                    }
+                }
+                is UpdateCheckState.UpToDate -> {
+                    if (!isAutoLaunch) {
+                        viewModel.showMessage("ContraPay v${result.currentVersion} is up to date")
+                    }
+                }
+                is UpdateCheckState.Error -> {
+                    if (!isAutoLaunch) {
+                        viewModel.showMessage(result.message)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(updatePrefs.autoCheckOnLaunch) {
+        if (updatePrefs.autoCheckOnLaunch && !hasAutoCheckedOnLaunch) {
+            hasAutoCheckedOnLaunch = true
+            triggerUpdateCheck(true)
+        }
+    }
+
     if (activeSubScreen != ProfileSubScreen.NONE) {
         BackHandler { activeSubScreen = ProfileSubScreen.NONE }
     }
@@ -234,6 +288,18 @@ private fun AuthenticatedContraPayShell(
                     }
                 }
                 ProfileSubScreen.APP_UPDATE -> AppUpdateSubScreen(
+                    updateState = updateCheckState,
+                    updatePrefs = updatePrefs,
+                    onCheckNow = { triggerUpdateCheck(false) },
+                    onToggleAutoCheck = { enabled ->
+                        scope.launch {
+                            updateStore.setAutoCheckOnLaunch(enabled)
+                            viewModel.showMessage(
+                                if (enabled) "Auto-check updates enabled" else "Switched to manual update checks"
+                            )
+                        }
+                    },
+                    onShowMessage = { viewModel.showMessage(it) },
                     onBack = { activeSubScreen = ProfileSubScreen.NONE }
                 )
                 ProfileSubScreen.CRASH_DIAGNOSIS -> CrashDiagnosisSubScreen(
@@ -244,6 +310,12 @@ private fun AuthenticatedContraPayShell(
                 )
                 ProfileSubScreen.NONE -> Unit
             }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+            )
         }
         return
     }
@@ -464,7 +536,9 @@ private fun AuthenticatedContraPayShell(
                                     onOpenSubScreen = { activeSubScreen = it },
                                     onOpenInvite = { showAppInviteDialog = true },
                                     onClearAllData = { viewModel.clearAllDataAndStartFresh() },
-                                    onSignOut = { signOutUser(credentialManager, scope) }
+                                    onSignOut = { signOutUser(credentialManager, scope) },
+                                    updateAvailableVersion = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease?.normalizedVersion,
+                                    autoUpdateEnabled = updatePrefs.autoCheckOnLaunch
                                 )
                             }
                         }
@@ -627,6 +701,32 @@ private fun AuthenticatedContraPayShell(
             initialPhone = null,
             onDismiss = { showAppInviteDialog = false },
             onShowMessage = { viewModel.showMessage(it) }
+        )
+    }
+
+    val availableUpdate = updateCheckState as? UpdateCheckState.UpdateAvailable
+    if (showAutoUpdateDialog && availableUpdate != null) {
+        UpdateAvailableDialog(
+            currentVersion = availableUpdate.currentVersion,
+            latestRelease = availableUpdate.latestRelease,
+            onUpdateNow = {
+                showAutoUpdateDialog = false
+                val targetUrl = availableUpdate.latestRelease.apkDownloadUrl
+                    ?: availableUpdate.latestRelease.releaseUrl
+                    ?: AppUpdateManager.RELEASES_PAGE_URL
+                AppUpdateManager.openVerifiedUpdateUrl(context, targetUrl)
+                    .onFailure { viewModel.showMessage("Could not open browser for update") }
+            },
+            onOpenVersionHistory = {
+                showAutoUpdateDialog = false
+                activeSubScreen = ProfileSubScreen.APP_UPDATE
+            },
+            onLater = {
+                showAutoUpdateDialog = false
+                scope.launch {
+                    updateStore.setDismissedVersion(availableUpdate.latestRelease.normalizedVersion)
+                }
+            }
         )
     }
 }

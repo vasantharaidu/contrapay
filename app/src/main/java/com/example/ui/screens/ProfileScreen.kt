@@ -24,8 +24,6 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -98,6 +96,8 @@ fun ProfileScreen(
     onOpenInvite: () -> Unit,
     onClearAllData: () -> Unit,
     onSignOut: () -> Unit,
+    updateAvailableVersion: String? = null,
+    autoUpdateEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val config = LocalContraThemeConfig.current
@@ -209,9 +209,14 @@ fun ProfileScreen(
         item(key = "menu_app_update") {
             ProfileMenuCard(
                 icon = Icons.Default.SystemUpdate,
-                title = "App Update",
-                subtitle = "ContraPay v${BuildConfig.VERSION_NAME} • Offline Firestore Sync Active",
-                badge = "Current",
+                title = "App Updates & Version History",
+                subtitle = if (updateAvailableVersion != null) {
+                    "Update ready: v$updateAvailableVersion • Installed v${BuildConfig.VERSION_NAME}"
+                } else {
+                    "v${BuildConfig.VERSION_NAME} • ${if (autoUpdateEnabled) "Auto-check ON" else "Manual update mode"}"
+                },
+                badge = if (updateAvailableVersion != null) "Update" else "v${BuildConfig.VERSION_NAME}",
+                badgeTone = if (updateAvailableVersion != null) BadgeTone.AWAITING else BadgeTone.NEUTRAL,
                 onClick = { onOpenSubScreen(ProfileSubScreen.APP_UPDATE) },
                 testTag = "menu_app_update"
             )
@@ -327,7 +332,8 @@ private fun ProfileMenuCard(
     subtitle: String,
     badge: String,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    badgeTone: BadgeTone = BadgeTone.NEUTRAL
 ) {
     ContraCard(
         modifier = Modifier
@@ -364,7 +370,7 @@ private fun ProfileMenuCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            SemanticStatusPill(label = badge, tone = BadgeTone.NEUTRAL)
+            SemanticStatusPill(label = badge, tone = badgeTone)
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
@@ -648,46 +654,6 @@ fun FinancialStatementsSubScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AppUpdateSubScreen(onBack: () -> Unit) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("App Update") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            ContraCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("ContraPay is Up to Date", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text("Version: ${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium)
-                    Text("Package ID: ${BuildConfig.APPLICATION_ID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("Cloud Firestore Offline Persistence: Enabled", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
