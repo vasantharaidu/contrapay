@@ -6,6 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -53,6 +55,7 @@ import com.example.domain.ContraPaiseEngine
  *  - Occasion / Event Budgets (Marriage, Trip, Festival, Home Function, Custom)
  *  - Optional Due Date & Payment Reminder (on or N days before due date)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BudgetEditorDialog(
     existingBudget: MonthlyBudget? = null,
@@ -72,6 +75,7 @@ fun BudgetEditorDialog(
         title: String?,
         weekKey: String?,
         dueDayOfMonth: Int?,
+        weeklyDays: List<Int>,
         reminderEnabled: Boolean,
         reminderDaysBefore: Int,
         mandatory: Boolean
@@ -140,6 +144,15 @@ fun BudgetEditorDialog(
     var dueDayInput by remember(existingBudget?.id) {
         mutableStateOf(existingBudget?.dueDayOfMonth?.toString() ?: "")
     }
+    var selectedWeeklyDays by remember(existingBudget?.id, initialPeriod) {
+        mutableStateOf(
+            if (existingBudget != null && existingBudget.budgetPeriodEnum == BudgetPeriod.WEEKLY) {
+                existingBudget.effectiveWeeklyDays
+            } else {
+                listOf(BillFrequency.todayWeekdayOneToSeven())
+            }
+        )
+    }
     var reminderDaysBefore by remember(existingBudget?.id) {
         mutableIntStateOf((existingBudget?.reminderDaysBefore ?: 2).coerceIn(0, 14))
     }
@@ -200,6 +213,39 @@ fun BudgetEditorDialog(
                 if (period == BudgetPeriod.WEEKLY) {
                     Text(
                         text = "Applies to ISO Week $currentWeek",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Expense / Due Days (tap multiple, e.g. Mon, Wed, Sat):",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        (1..7).forEach { day ->
+                            val isSelected = day in selectedWeeklyDays
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedWeeklyDays = if (isSelected) {
+                                        if (selectedWeeklyDays.size > 1) {
+                                            selectedWeeklyDays - day
+                                        } else {
+                                            selectedWeeklyDays
+                                        }
+                                    } else {
+                                        (selectedWeeklyDays + day).distinct().sorted()
+                                    }
+                                },
+                                label = { Text(BillFrequency.weekdayShortLabel(day)) },
+                                modifier = Modifier.testTag("budget_weekday_$day")
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Selected: ${BillFrequency.formatWeeklyDaysLabel(selectedWeeklyDays)} (${selectedWeeklyDays.size}×/week)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -357,16 +403,24 @@ fun BudgetEditorDialog(
                         }
 
                         if (reminderEnabled) {
-                            OutlinedTextField(
-                                value = dueDayInput,
-                                onValueChange = { dueDayInput = it.filter(Char::isDigit).take(2) },
-                                label = { Text("Due Day of Month (1–31)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("budget_due_day_input")
-                            )
+                            if (period != BudgetPeriod.WEEKLY) {
+                                OutlinedTextField(
+                                    value = dueDayInput,
+                                    onValueChange = { dueDayInput = it.filter(Char::isDigit).take(2) },
+                                    label = { Text("Due Day of Month (1–31)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("budget_due_day_input")
+                                )
+                            } else {
+                                Text(
+                                    text = "Due days: ${BillFrequency.formatWeeklyDaysLabel(selectedWeeklyDays)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Text(
                                 text = "Remind me:",
                                 style = MaterialTheme.typography.labelSmall,
@@ -400,11 +454,15 @@ fun BudgetEditorDialog(
             Button(
                 onClick = {
                     val paise = ContraPaiseEngine.parseInrToPaise(limitInput)
-                    val parsedDueDay = dueDayInput.toIntOrNull()
+                    val parsedDueDay = if (period == BudgetPeriod.WEEKLY) {
+                        selectedWeeklyDays.firstOrNull()
+                    } else {
+                        dueDayInput.toIntOrNull()
+                    }
                     when {
                         paise == null || paise <= 0L -> error = "Enter a valid positive INR limit"
                         period == BudgetPeriod.OCCASION && titleInput.isBlank() -> error = "Enter an occasion name"
-                        reminderEnabled && (parsedDueDay == null || parsedDueDay !in 1..31) ->
+                        period != BudgetPeriod.WEEKLY && reminderEnabled && (parsedDueDay == null || parsedDueDay !in 1..31) ->
                             error = "Enter a valid due day between 1 and 31"
                         else -> onSave(
                             existingBudget?.id,
@@ -420,7 +478,14 @@ fun BudgetEditorDialog(
                                 BudgetPeriod.WEEKLY -> existingBudget?.title
                             },
                             if (period == BudgetPeriod.WEEKLY) (existingBudget?.weekKey ?: currentWeek) else null,
-                            if (reminderEnabled) parsedDueDay else parsedDueDay?.takeIf { it in 1..31 },
+                            if (period == BudgetPeriod.WEEKLY) {
+                                selectedWeeklyDays.firstOrNull()
+                            } else if (reminderEnabled) {
+                                parsedDueDay
+                            } else {
+                                parsedDueDay?.takeIf { it in 1..31 }
+                            },
+                            if (period == BudgetPeriod.WEEKLY) selectedWeeklyDays else emptyList(),
                             reminderEnabled,
                             reminderDaysBefore,
                             isMandatory

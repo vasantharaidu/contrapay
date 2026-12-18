@@ -62,9 +62,9 @@ object BudgetReminderHelper {
         // 1. Budget items with reminders enabled
         budgets.forEach { progress ->
             val b = progress.budget
-            val dueDay = b.dueDayOfMonth ?: return@forEach
             if (!b.reminderEnabled) return@forEach
 
+            val isWeeklyBudget = b.budgetPeriodEnum == BudgetPeriod.WEEKLY
             val isActivePeriod = when (b.budgetPeriodEnum) {
                 BudgetPeriod.MONTHLY -> b.monthKey == currentMonthKey
                 BudgetPeriod.WEEKLY -> (b.weekKey ?: currentWeekKey) == currentWeekKey
@@ -72,9 +72,44 @@ object BudgetReminderHelper {
             }
             if (!isActivePeriod) return@forEach
 
+            val window = b.reminderDaysBefore.coerceIn(0, 14)
+            if (isWeeklyBudget && b.effectiveWeeklyDays.isNotEmpty()) {
+                val schedule = BillFrequency.evaluateWeeklySchedule(
+                    weeklyDays = b.effectiveWeeklyDays,
+                    todayWeekday = todayWeekday,
+                    currentWeekKey = currentWeekKey,
+                    lastPaidMonthKey = null,
+                    fallbackDay = b.dueDayOfMonth ?: todayWeekday
+                )
+                val daysUntilDue = schedule.daysDelta
+                if (daysUntilDue <= window) {
+                    val dayName = BillFrequency.weekdayShortLabel(schedule.targetWeekday)
+                    val fullDays = BillFrequency.formatWeeklyDaysLabel(b.effectiveWeeklyDays)
+                    val scheduleText = when {
+                        daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d ($dayName • $fullDays)"
+                        daysUntilDue == 0 -> "Due Today ($dayName • $fullDays)"
+                        else -> "Due in ${daysUntilDue}d ($dayName • $fullDays)"
+                    }
+                    reminders.add(
+                        DueReminderItem(
+                            id = "budget_${b.id}",
+                            title = b.displayTitle,
+                            isBudget = true,
+                            amountPaise = progress.remainingPaise.coerceAtLeast(0L).takeIf { it > 0L } ?: b.limitPaise,
+                            dueDayOfMonth = schedule.targetWeekday,
+                            reminderDaysBefore = window,
+                            daysUntilDue = daysUntilDue,
+                            scheduleText = "$scheduleText • Weekly Budget",
+                            sourceBudget = b
+                        )
+                    )
+                }
+                return@forEach
+            }
+
+            val dueDay = b.dueDayOfMonth ?: return@forEach
             val clampedDue = dueDay.coerceIn(1, maxDayInMonth)
             val daysUntilDue = clampedDue - todayDay
-            val window = b.reminderDaysBefore.coerceIn(0, 14)
 
             if (daysUntilDue <= window) {
                 val scheduleText = when {
@@ -104,42 +139,68 @@ object BudgetReminderHelper {
             if (bill.frequencyEnum == BillFrequency.DAILY) return@forEach
 
             val isWeekly = bill.frequencyEnum == BillFrequency.WEEKLY
-            val activeCycleKey = if (isWeekly) currentWeekKey else currentMonthKey
-            if (bill.lastPaidMonthKey == activeCycleKey) return@forEach
-
             val window = bill.reminderDaysBefore.coerceIn(0, 14)
-            val daysUntilDue = if (isWeekly) {
-                val dueWeekday = bill.dueDayOfMonth.coerceIn(1, 7)
-                dueWeekday - todayWeekday
-            } else {
-                val clampedDue = bill.dueDayOfMonth.coerceIn(1, maxDayInMonth)
-                clampedDue - todayDay
-            }
 
-            if (daysUntilDue <= window) {
-                val dueDescriptor = if (isWeekly) {
-                    BillFrequency.weekdayShortLabel(bill.dueDayOfMonth.coerceIn(1, 7))
-                } else {
-                    "Day ${bill.dueDayOfMonth}"
-                }
-                val scheduleText = when {
-                    daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d ($dueDescriptor)"
-                    daysUntilDue == 0 -> "Due Today ($dueDescriptor)"
-                    else -> "Due in ${daysUntilDue}d ($dueDescriptor)"
-                }
-                reminders.add(
-                    DueReminderItem(
-                        id = "bill_${bill.id}",
-                        title = bill.title,
-                        isBudget = false,
-                        amountPaise = bill.amountPaise,
-                        dueDayOfMonth = bill.dueDayOfMonth,
-                        reminderDaysBefore = window,
-                        daysUntilDue = daysUntilDue,
-                        scheduleText = "$scheduleText • ${bill.frequencyEnum.displayName}",
-                        sourceBill = bill
-                    )
+            if (isWeekly) {
+                val schedule = BillFrequency.evaluateWeeklySchedule(
+                    weeklyDays = bill.effectiveWeeklyDays,
+                    todayWeekday = todayWeekday,
+                    currentWeekKey = currentWeekKey,
+                    lastPaidMonthKey = bill.lastPaidMonthKey,
+                    fallbackDay = bill.dueDayOfMonth
                 )
+                if (schedule.isAllPaidThisWeek) return@forEach
+                val daysUntilDue = schedule.daysDelta
+                if (daysUntilDue <= window) {
+                    val targetName = BillFrequency.weekdayShortLabel(schedule.targetWeekday)
+                    val multiSuffix = if (bill.effectiveWeeklyDays.size > 1) {
+                        " • ${BillFrequency.formatWeeklyDaysLabel(bill.effectiveWeeklyDays)}"
+                    } else ""
+                    val dueDescriptor = "$targetName$multiSuffix"
+                    val scheduleText = when {
+                        daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d ($dueDescriptor)"
+                        daysUntilDue == 0 -> "Due Today ($dueDescriptor)"
+                        else -> "Due in ${daysUntilDue}d ($dueDescriptor)"
+                    }
+                    reminders.add(
+                        DueReminderItem(
+                            id = "bill_${bill.id}",
+                            title = bill.title,
+                            isBudget = false,
+                            amountPaise = bill.amountPaise,
+                            dueDayOfMonth = schedule.targetWeekday,
+                            reminderDaysBefore = window,
+                            daysUntilDue = daysUntilDue,
+                            scheduleText = "$scheduleText • ${bill.frequencyEnum.displayName}",
+                            sourceBill = bill
+                        )
+                    )
+                }
+            } else {
+                if (bill.lastPaidMonthKey == currentMonthKey) return@forEach
+                val clampedDue = bill.dueDayOfMonth.coerceIn(1, maxDayInMonth)
+                val daysUntilDue = clampedDue - todayDay
+                if (daysUntilDue <= window) {
+                    val dueDescriptor = "Day ${bill.dueDayOfMonth}"
+                    val scheduleText = when {
+                        daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d ($dueDescriptor)"
+                        daysUntilDue == 0 -> "Due Today ($dueDescriptor)"
+                        else -> "Due in ${daysUntilDue}d ($dueDescriptor)"
+                    }
+                    reminders.add(
+                        DueReminderItem(
+                            id = "bill_${bill.id}",
+                            title = bill.title,
+                            isBudget = false,
+                            amountPaise = bill.amountPaise,
+                            dueDayOfMonth = bill.dueDayOfMonth,
+                            reminderDaysBefore = window,
+                            daysUntilDue = daysUntilDue,
+                            scheduleText = "$scheduleText • ${bill.frequencyEnum.displayName}",
+                            sourceBill = bill
+                        )
+                    )
+                }
             }
         }
 
@@ -214,36 +275,78 @@ object BudgetReminderHelper {
         title: String,
         amountPaise: Long,
         dueDayOfMonth: Int,
-        reminderDaysBefore: Int
+        reminderDaysBefore: Int,
+        weeklyDays: List<Int> = emptyList()
     ): Result<Unit> = runCatching {
         val now = Calendar.getInstance()
-        val target = Calendar.getInstance().apply {
-            val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
-            set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, maxDay))
-            set(Calendar.HOUR_OF_DAY, 9)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            // Shift back by reminderDaysBefore if user wants advance reminder, or move to next month if passed
-            add(Calendar.DAY_OF_YEAR, -reminderDaysBefore.coerceIn(0, 14))
-            if (timeInMillis < now.timeInMillis - 60_000L) {
-                timeInMillis = now.timeInMillis
-                add(Calendar.MONTH, 1)
-                val nextMax = getActualMaximum(Calendar.DAY_OF_MONTH)
-                set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, nextMax))
+        val normalizedWeekly = weeklyDays.filter { it in 1..7 }.distinct().sorted()
+        val target = if (normalizedWeekly.isNotEmpty()) {
+            val todayOneToSeven = BillFrequency.todayWeekdayOneToSeven()
+            val targetWeekday = normalizedWeekly.firstOrNull { it >= todayOneToSeven } ?: normalizedWeekly.first()
+            val daysAhead = (targetWeekday - todayOneToSeven + 7) % 7
+            Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, daysAhead)
                 set(Calendar.HOUR_OF_DAY, 9)
                 set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (daysAhead == 0 && timeInMillis < now.timeInMillis - 60_000L) {
+                    val nextDay = normalizedWeekly.firstOrNull { it > todayOneToSeven }
+                    val nextAhead = if (nextDay != null) (nextDay - todayOneToSeven) else (normalizedWeekly.first() - todayOneToSeven + 7)
+                    timeInMillis = now.timeInMillis
+                    add(Calendar.DAY_OF_YEAR, nextAhead)
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+            }
+        } else {
+            Calendar.getInstance().apply {
+                val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+                set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, maxDay))
+                set(Calendar.HOUR_OF_DAY, 9)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                // Shift back by reminderDaysBefore if user wants advance reminder, or move to next month if passed
                 add(Calendar.DAY_OF_YEAR, -reminderDaysBefore.coerceIn(0, 14))
+                if (timeInMillis < now.timeInMillis - 60_000L) {
+                    timeInMillis = now.timeInMillis
+                    add(Calendar.MONTH, 1)
+                    val nextMax = getActualMaximum(Calendar.DAY_OF_MONTH)
+                    set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, nextMax))
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                    add(Calendar.DAY_OF_YEAR, -reminderDaysBefore.coerceIn(0, 14))
+                }
             }
         }
         val endMillis = target.timeInMillis + 30 * 60 * 1000L
+        val description = if (normalizedWeekly.isNotEmpty()) {
+            val daysLabel = BillFrequency.formatWeeklyDaysLabel(normalizedWeekly)
+            "ContraPay weekly payment reminder (Every $daysLabel)."
+        } else {
+            "ContraPay budgeted payment reminder (Due Day $dueDayOfMonth • Reminder $reminderDaysBefore day(s) before)."
+        }
         val intent = Intent(Intent.ACTION_INSERT).apply {
             data = CalendarContract.Events.CONTENT_URI
             putExtra(CalendarContract.Events.TITLE, "Pay $title (${ContraPaiseEngine.formatInr(amountPaise)})")
-            putExtra(
-                CalendarContract.Events.DESCRIPTION,
-                "ContraPay budgeted payment reminder (Due Day $dueDayOfMonth • Reminder $reminderDaysBefore day(s) before)."
-            )
+            putExtra(CalendarContract.Events.DESCRIPTION, description)
+            if (normalizedWeekly.isNotEmpty()) {
+                val rruleDays = normalizedWeekly.joinToString(",") { day ->
+                    when (day) {
+                        1 -> "MO"
+                        2 -> "TU"
+                        3 -> "WE"
+                        4 -> "TH"
+                        5 -> "FR"
+                        6 -> "SA"
+                        else -> "SU"
+                    }
+                }
+                putExtra(CalendarContract.Events.RRULE, "FREQ=WEEKLY;BYDAY=$rruleDays")
+            }
             putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, target.timeInMillis)
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

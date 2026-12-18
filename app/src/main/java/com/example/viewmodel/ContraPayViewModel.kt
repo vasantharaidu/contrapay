@@ -676,6 +676,7 @@ class ContraPayViewModel(
         title: String? = null,
         weekKey: String? = null,
         dueDayOfMonth: Int? = null,
+        weeklyDays: List<Int> = emptyList(),
         reminderEnabled: Boolean = false,
         reminderDaysBefore: Int = 2,
         mandatory: Boolean = true
@@ -693,13 +694,20 @@ class ContraPayViewModel(
                 title = title,
                 weekKey = weekKey,
                 dueDayOfMonth = dueDayOfMonth,
+                weeklyDays = weeklyDays,
                 reminderEnabled = reminderEnabled,
                 reminderDaysBefore = reminderDaysBefore,
                 mandatory = mandatory
             )
                 .onSuccess {
                     val label = title?.takeIf { it.isNotBlank() } ?: category.displayName
-                    val remSuffix = if (reminderEnabled && dueDayOfMonth != null) " • Reminder Day $dueDayOfMonth" else ""
+                    val remSuffix = when {
+                        reminderEnabled && budgetPeriod == BudgetPeriod.WEEKLY -> {
+                            " • ${BillFrequency.formatWeeklyDaysLabel(weeklyDays, dueDayOfMonth ?: 1)}"
+                        }
+                        reminderEnabled && dueDayOfMonth != null -> " • Reminder Day $dueDayOfMonth"
+                        else -> ""
+                    }
                     _toastMessage.value = "${budgetPeriod.displayName} budget saved for $label$remSuffix"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save budget" }
@@ -804,6 +812,7 @@ class ContraPayViewModel(
         category: LedgerCategory,
         amountPaise: Long,
         dueDayOfMonth: Int,
+        weeklyDays: List<Int> = emptyList(),
         wallet: AccountWallet,
         payeeUpiId: String?,
         frequency: BillFrequency,
@@ -819,6 +828,7 @@ class ContraPayViewModel(
                 category = category,
                 amountPaise = amountPaise,
                 dueDayOfMonth = dueDayOfMonth,
+                weeklyDays = weeklyDays,
                 walletId = wallet.id,
                 walletName = wallet.name,
                 payeeUpiId = payeeUpiId,
@@ -828,8 +838,11 @@ class ContraPayViewModel(
                 reminderDaysBefore = reminderDaysBefore
             )
                 .onSuccess {
+                    val schedSuffix = if (frequency == BillFrequency.WEEKLY) {
+                        " (${BillFrequency.formatWeeklyDaysLabel(weeklyDays, dueDayOfMonth)})"
+                    } else ""
                     val remSuffix = if (reminderEnabled) " • Reminder active" else ""
-                    _toastMessage.value = "Recurring bill saved$remSuffix"
+                    _toastMessage.value = "Recurring bill saved$schedSuffix$remSuffix"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save bill" }
         }
@@ -842,7 +855,14 @@ class ContraPayViewModel(
         }
         viewModelScope.launch {
             val cycleKey = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
-                BillFrequency.currentWeekKey()
+                val weekKey = BillFrequency.currentWeekKey()
+                BillFrequency.evaluateWeeklySchedule(
+                    weeklyDays = bill.effectiveWeeklyDays,
+                    todayWeekday = BillFrequency.todayWeekdayOneToSeven(),
+                    currentWeekKey = weekKey,
+                    lastPaidMonthKey = bill.lastPaidMonthKey,
+                    fallbackDay = bill.dueDayOfMonth
+                ).activeCycleKey
             } else {
                 currentMonthKey
             }

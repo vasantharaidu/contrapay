@@ -511,6 +511,14 @@ class ContraPayRepository(
             parsed.budgets.forEach { b ->
                 val safeCat = if (b.categoryEnum.budgetEligible) b.categoryEnum else LedgerCategory.OTHER
                 val safeMonth = if (b.monthKey.matches(Regex("^[0-9]{4}-[0-9]{2}$"))) b.monthKey else "2026-12"
+                val safeWeeklyDays = if (b.budgetPeriodEnum == BudgetPeriod.WEEKLY) {
+                    b.effectiveWeeklyDays
+                } else emptyList()
+                val safeDueDay = if (b.budgetPeriodEnum == BudgetPeriod.WEEKLY) {
+                    safeWeeklyDays.firstOrNull()
+                } else {
+                    b.dueDayOfMonth?.coerceIn(1, 31)
+                }
                 val docId = sanitizeDocId(b.id).ifBlank { "${safeMonth}_${safeCat.name}" }
                 pendingWrites.add(
                     budgetsCol.document(docId) to mapOf(
@@ -523,8 +531,9 @@ class ContraPayRepository(
                         "budgetPeriod" to b.budgetPeriodEnum.name,
                         "occasionType" to b.occasionTypeEnum.name,
                         "weekKey" to b.weekKey?.trim()?.take(10)?.takeIf { it.isNotEmpty() },
-                        "dueDayOfMonth" to b.dueDayOfMonth?.coerceIn(1, 31),
-                        "reminderEnabled" to (b.reminderEnabled && b.dueDayOfMonth != null),
+                        "dueDayOfMonth" to safeDueDay,
+                        "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
+                        "reminderEnabled" to (b.reminderEnabled && (safeDueDay != null || safeWeeklyDays.isNotEmpty())),
                         "reminderDaysBefore" to b.reminderDaysBefore.coerceIn(0, 14),
                         "mandatory" to b.mandatory,
                         "createdAt" to serverTimestampValue(),
@@ -537,6 +546,14 @@ class ContraPayRepository(
             parsed.bills.forEach { bill ->
                 val safeCat = if (bill.categoryEnum.budgetEligible) bill.categoryEnum else LedgerCategory.OTHER
                 val safeWalletId = sanitizeDocId(walletIdRemap[bill.walletId] ?: bill.walletId).ifBlank { "wallet_bank" }
+                val safeWeeklyDays = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
+                    bill.effectiveWeeklyDays
+                } else emptyList()
+                val safeDueDay = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
+                    safeWeeklyDays.first()
+                } else {
+                    bill.dueDayOfMonth.coerceIn(1, 31)
+                }
                 val docId = sanitizeDocId(bill.id).ifBlank { billsCol.document().id }
                 pendingWrites.add(
                     billsCol.document(docId) to mapOf(
@@ -544,7 +561,8 @@ class ContraPayRepository(
                         "title" to bill.title.trim().ifBlank { "Bill" }.take(80),
                         "category" to safeCat.name,
                         "amountPaise" to bill.amountPaise.coerceIn(1L, 100_000_000_000L),
-                        "dueDayOfMonth" to bill.dueDayOfMonth.coerceIn(1, 31),
+                        "dueDayOfMonth" to safeDueDay,
+                        "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                         "walletId" to safeWalletId,
                         "walletName" to bill.walletName.trim().ifBlank { "Account" }.take(50),
                         "payeeUpiId" to bill.payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
@@ -1052,6 +1070,7 @@ class ContraPayRepository(
         title: String? = null,
         weekKey: String? = null,
         dueDayOfMonth: Int? = null,
+        weeklyDays: List<Int> = emptyList(),
         reminderEnabled: Boolean = false,
         reminderDaysBefore: Int = 2,
         mandatory: Boolean = true
@@ -1061,8 +1080,17 @@ class ContraPayRepository(
         val safeCategory = if (category.budgetEligible) category else LedgerCategory.OTHER
         val safePct = alertThresholdPct.coerceIn(50, 100)
         val safeTitle = title?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
-        val safeDueDay = dueDayOfMonth?.coerceIn(1, 31)
-        val safeReminderEnabled = reminderEnabled && safeDueDay != null
+        val safeWeeklyDays = if (budgetPeriod == BudgetPeriod.WEEKLY) {
+            BillFrequency.normalizeWeeklyDays(weeklyDays, dueDayOfMonth ?: BillFrequency.todayWeekdayOneToSeven())
+        } else {
+            emptyList()
+        }
+        val safeDueDay = if (budgetPeriod == BudgetPeriod.WEEKLY) {
+            safeWeeklyDays.first()
+        } else {
+            dueDayOfMonth?.coerceIn(1, 31)
+        }
+        val safeReminderEnabled = reminderEnabled && (safeDueDay != null || safeWeeklyDays.isNotEmpty())
         val safeReminderDays = reminderDaysBefore.coerceIn(0, 14)
         val safeWeekKey = if (budgetPeriod == BudgetPeriod.WEEKLY) {
             (weekKey?.trim()?.take(10)?.takeIf { it.isNotEmpty() } ?: BillFrequency.currentWeekKey())
@@ -1104,6 +1132,7 @@ class ContraPayRepository(
                     "occasionType" to safeOccasion.name,
                     "weekKey" to safeWeekKey,
                     "dueDayOfMonth" to safeDueDay,
+                    "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                     "reminderEnabled" to safeReminderEnabled,
                     "reminderDaysBefore" to safeReminderDays,
                     "mandatory" to mandatory,
@@ -1123,6 +1152,7 @@ class ContraPayRepository(
                     "occasionType" to safeOccasion.name,
                     "weekKey" to safeWeekKey,
                     "dueDayOfMonth" to safeDueDay,
+                    "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                     "reminderEnabled" to safeReminderEnabled,
                     "reminderDaysBefore" to safeReminderDays,
                     "mandatory" to mandatory,
@@ -1294,6 +1324,7 @@ class ContraPayRepository(
         category: LedgerCategory,
         amountPaise: Long,
         dueDayOfMonth: Int,
+        weeklyDays: List<Int> = emptyList(),
         walletId: String,
         walletName: String,
         payeeUpiId: String?,
@@ -1306,7 +1337,16 @@ class ContraPayRepository(
         val safeTitle = title.trim().take(80)
         require(safeTitle.isNotEmpty()) { "Bill title is required" }
         require(amountPaise > 0L && amountPaise <= 100_000_000_000L) { "Bill amount must be > ₹0.00" }
-        val safeDay = dueDayOfMonth.coerceIn(1, 31)
+        val safeWeeklyDays = if (frequency == BillFrequency.WEEKLY) {
+            BillFrequency.normalizeWeeklyDays(weeklyDays, dueDayOfMonth)
+        } else {
+            emptyList()
+        }
+        val safeDay = if (frequency == BillFrequency.WEEKLY) {
+            safeWeeklyDays.first()
+        } else {
+            dueDayOfMonth.coerceIn(1, 31)
+        }
         val safeUpi = payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
         val safeReminderDays = reminderDaysBefore.coerceIn(0, 14)
 
@@ -1320,6 +1360,7 @@ class ContraPayRepository(
                     "category" to category.name,
                     "amountPaise" to amountPaise,
                     "dueDayOfMonth" to safeDay,
+                    "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                     "walletId" to walletId,
                     "walletName" to walletName.take(50),
                     "payeeUpiId" to safeUpi,
@@ -1338,6 +1379,7 @@ class ContraPayRepository(
                     "category" to category.name,
                     "amountPaise" to amountPaise,
                     "dueDayOfMonth" to safeDay,
+                    "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                     "walletId" to walletId,
                     "walletName" to walletName.take(50),
                     "payeeUpiId" to safeUpi,
@@ -1485,8 +1527,11 @@ class ContraPayRepository(
 
             dedupedIncoming.forEach { (key, row) ->
                 val safeCategory = if (row.category.budgetEligible) row.category else LedgerCategory.OTHER
+                val safeWeeklyDays = if (row.frequency == BillFrequency.WEEKLY) {
+                    BillFrequency.normalizeWeeklyDays(row.weeklyDays, row.dueDay)
+                } else emptyList()
                 val safeDueDay = if (row.frequency == BillFrequency.WEEKLY) {
-                    row.dueDay.coerceIn(1, 7)
+                    safeWeeklyDays.first()
                 } else {
                     row.dueDay.coerceIn(1, 31)
                 }
@@ -1495,6 +1540,7 @@ class ContraPayRepository(
                 if (existing != null) {
                     val isExactDuplicate = existing.amountPaise == row.budgetPaise &&
                         existing.dueDayOfMonth == safeDueDay &&
+                        existing.effectiveWeeklyDays == safeWeeklyDays &&
                         existing.category == safeCategory.name &&
                         (existing.payeeUpiId ?: "") == (safeUpi ?: "")
                     if (isExactDuplicate) {
@@ -1514,8 +1560,11 @@ class ContraPayRepository(
                 chunk.forEach { op ->
                     val row = op.row
                     val safeCategory = if (row.category.budgetEligible) row.category else LedgerCategory.OTHER
+                    val safeWeeklyDays = if (row.frequency == BillFrequency.WEEKLY) {
+                        BillFrequency.normalizeWeeklyDays(row.weeklyDays, row.dueDay)
+                    } else emptyList()
                     val safeDueDay = if (row.frequency == BillFrequency.WEEKLY) {
-                        row.dueDay.coerceIn(1, 7)
+                        safeWeeklyDays.first()
                     } else {
                         row.dueDay.coerceIn(1, 31)
                     }
@@ -1529,6 +1578,7 @@ class ContraPayRepository(
                                 "category" to safeCategory.name,
                                 "amountPaise" to row.budgetPaise,
                                 "dueDayOfMonth" to safeDueDay,
+                                "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                                 "walletId" to wallet.id,
                                 "walletName" to wallet.name.take(50),
                                 "payeeUpiId" to safeUpi,
@@ -1547,6 +1597,7 @@ class ContraPayRepository(
                                 "category" to safeCategory.name,
                                 "amountPaise" to row.budgetPaise,
                                 "dueDayOfMonth" to safeDueDay,
+                                "weeklyDays" to safeWeeklyDays.takeIf { it.isNotEmpty() },
                                 "walletId" to wallet.id,
                                 "walletName" to wallet.name.take(50),
                                 "payeeUpiId" to safeUpi,

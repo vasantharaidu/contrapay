@@ -138,6 +138,103 @@ enum class BillFrequency(val displayName: String) {
             }
         }
 
+        data class WeeklyScheduleStatus(
+            val targetWeekday: Int,
+            val daysDelta: Int,
+            val activeCycleKey: String,
+            val isAllPaidThisWeek: Boolean,
+            val paidThroughDay: Int?,
+            val unpaidDays: List<Int>
+        )
+
+        fun normalizeWeeklyDays(days: Iterable<Int>, fallbackDay: Int = 1): List<Int> {
+            val cleaned = days.filter { it in 1..7 }.distinct().sorted()
+            return if (cleaned.isNotEmpty()) cleaned else listOf(fallbackDay.coerceIn(1, 7))
+        }
+
+        fun formatWeeklyDaysLabel(days: Iterable<Int>, fallbackDay: Int = 1): String {
+            val normalized = normalizeWeeklyDays(days, fallbackDay)
+            return when {
+                normalized.size == 7 -> "Every day"
+                normalized == listOf(1, 2, 3, 4, 5) -> "Weekdays"
+                normalized == listOf(6, 7) -> "Weekends"
+                else -> normalized.joinToString(", ") { weekdayShortLabel(it) }
+            }
+        }
+
+        fun evaluateWeeklySchedule(
+            weeklyDays: Iterable<Int>,
+            todayWeekday: Int,
+            currentWeekKey: String,
+            lastPaidMonthKey: String? = null,
+            fallbackDay: Int = 1
+        ): WeeklyScheduleStatus {
+            val normalized = normalizeWeeklyDays(weeklyDays, fallbackDay)
+            val safeToday = todayWeekday.coerceIn(1, 7)
+            if (normalized.size == 1) {
+                val target = normalized.first()
+                val isPaid = lastPaidMonthKey == currentWeekKey ||
+                    lastPaidMonthKey == "$currentWeekKey-$target"
+                return WeeklyScheduleStatus(
+                    targetWeekday = target,
+                    daysDelta = target - safeToday,
+                    activeCycleKey = currentWeekKey,
+                    isAllPaidThisWeek = isPaid,
+                    paidThroughDay = if (isPaid) target else null,
+                    unpaidDays = if (isPaid) emptyList() else normalized
+                )
+            }
+
+            if (lastPaidMonthKey == currentWeekKey) {
+                val lastDay = normalized.last()
+                return WeeklyScheduleStatus(
+                    targetWeekday = lastDay,
+                    daysDelta = 0,
+                    activeCycleKey = "$currentWeekKey-$lastDay",
+                    isAllPaidThisWeek = true,
+                    paidThroughDay = lastDay,
+                    unpaidDays = emptyList()
+                )
+            }
+
+            val paidThrough = if (lastPaidMonthKey != null && lastPaidMonthKey.startsWith("$currentWeekKey-")) {
+                lastPaidMonthKey.substringAfterLast("-").toIntOrNull()?.takeIf { it in 1..7 }
+            } else {
+                null
+            }
+            val unpaid = if (paidThrough != null) {
+                normalized.filter { it > paidThrough }
+            } else {
+                normalized
+            }
+
+            if (unpaid.isEmpty()) {
+                val lastDay = normalized.last()
+                return WeeklyScheduleStatus(
+                    targetWeekday = lastDay,
+                    daysDelta = 0,
+                    activeCycleKey = "$currentWeekKey-$lastDay",
+                    isAllPaidThisWeek = true,
+                    paidThroughDay = paidThrough ?: lastDay,
+                    unpaidDays = emptyList()
+                )
+            }
+
+            val target = when {
+                safeToday in unpaid -> safeToday
+                unpaid.any { it < safeToday } -> unpaid.last { it < safeToday }
+                else -> unpaid.first()
+            }
+            return WeeklyScheduleStatus(
+                targetWeekday = target,
+                daysDelta = target - safeToday,
+                activeCycleKey = "$currentWeekKey-$target",
+                isAllPaidThisWeek = false,
+                paidThroughDay = paidThrough,
+                unpaidDays = unpaid
+            )
+        }
+
         fun currentWeekKey(): String {
             val cal = java.util.Calendar.getInstance().apply {
                 firstDayOfWeek = java.util.Calendar.MONDAY
@@ -298,6 +395,7 @@ data class MonthlyBudget(
     val occasionType: String = OccasionType.NONE.name,
     val weekKey: String? = null,
     val dueDayOfMonth: Int? = null,
+    val weeklyDays: List<Int> = emptyList(),
     val reminderEnabled: Boolean = false,
     val reminderDaysBefore: Int = 2,
     val mandatory: Boolean = true,
@@ -307,6 +405,12 @@ data class MonthlyBudget(
     val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
     val budgetPeriodEnum: BudgetPeriod get() = BudgetPeriod.fromRaw(budgetPeriod)
     val occasionTypeEnum: OccasionType get() = OccasionType.fromRaw(occasionType)
+    val effectiveWeeklyDays: List<Int>
+        get() = if (budgetPeriodEnum == BudgetPeriod.WEEKLY) {
+            BillFrequency.normalizeWeeklyDays(weeklyDays, dueDayOfMonth ?: 1)
+        } else {
+            emptyList()
+        }
     val displayTitle: String
         get() = title?.trim()?.takeIf { it.isNotEmpty() } ?: categoryEnum.displayName
 }
@@ -320,6 +424,7 @@ data class RecurringBill(
     val category: String = LedgerCategory.UTILITIES.name,
     val amountPaise: Long = 0L,
     val dueDayOfMonth: Int = 1,
+    val weeklyDays: List<Int> = emptyList(),
     val walletId: String = "",
     val walletName: String = "",
     val payeeUpiId: String? = null,
@@ -334,6 +439,12 @@ data class RecurringBill(
 ) {
     val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
     val frequencyEnum: BillFrequency get() = BillFrequency.fromRaw(frequency)
+    val effectiveWeeklyDays: List<Int>
+        get() = if (frequencyEnum == BillFrequency.WEEKLY) {
+            BillFrequency.normalizeWeeklyDays(weeklyDays, dueDayOfMonth)
+        } else {
+            emptyList()
+        }
 }
 
 enum class GroupType(val displayName: String) {

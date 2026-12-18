@@ -358,6 +358,11 @@ fun ImportRecurringBillsDialog(
                 existing == null -> ImportMatchStatus.NEW
                 existing.amountPaise == row.budgetPaise &&
                     existing.dueDayOfMonth == row.dueDay &&
+                    existing.effectiveWeeklyDays == (
+                        if (row.frequency == BillFrequency.WEEKLY) {
+                            BillFrequency.normalizeWeeklyDays(row.weeklyDays, row.dueDay)
+                        } else emptyList()
+                    ) &&
                     existing.categoryEnum == row.category &&
                     (existing.payeeUpiId ?: "") == (row.payeeUpiId ?: "") -> ImportMatchStatus.DUPLICATE_SAME
                 else -> ImportMatchStatus.UPDATE
@@ -665,7 +670,7 @@ fun ImportRecurringBillsDialog(
                             val existing = existingByKey[normBillKey(row.title, row.frequency)]
                             val schedule = when (row.frequency) {
                                 BillFrequency.DAILY -> "Daily • Running Spend"
-                                BillFrequency.WEEKLY -> "Weekly • Every ${BillFrequency.weekdayShortLabel(row.dueDay)}"
+                                BillFrequency.WEEKLY -> "Weekly • ${BillFrequency.formatWeeklyDaysLabel(row.weeklyDays, row.dueDay)}"
                                 else -> "${row.frequency.displayName} • Day ${row.dueDay}"
                             }
                             val (statusBadge, statusColor) = when (match) {

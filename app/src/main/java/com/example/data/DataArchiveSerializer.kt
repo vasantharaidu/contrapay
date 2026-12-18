@@ -127,6 +127,9 @@ object DataArchiveSerializer {
                     put("occasionType", b.occasionType)
                     b.weekKey?.let { put("weekKey", it) }
                     b.dueDayOfMonth?.let { put("dueDayOfMonth", it) }
+                    if (b.weeklyDays.isNotEmpty()) {
+                        put("weeklyDays", JSONArray(b.weeklyDays.filter { it in 1..7 }.distinct().sorted()))
+                    }
                     put("reminderEnabled", b.reminderEnabled)
                     put("reminderDaysBefore", b.reminderDaysBefore)
                     put("mandatory", b.mandatory)
@@ -144,6 +147,9 @@ object DataArchiveSerializer {
                     put("category", bill.category)
                     put("amountPaise", bill.amountPaise)
                     put("dueDayOfMonth", bill.dueDayOfMonth)
+                    if (bill.weeklyDays.isNotEmpty()) {
+                        put("weeklyDays", JSONArray(bill.weeklyDays.filter { it in 1..7 }.distinct().sorted()))
+                    }
                     put("walletId", bill.walletId)
                     put("walletName", bill.walletName)
                     bill.payeeUpiId?.let { put("payeeUpiId", it) }
@@ -249,6 +255,7 @@ object DataArchiveSerializer {
                         dueDayOfMonth = if (o.has("dueDayOfMonth") && !o.isNull("dueDayOfMonth")) {
                             o.optInt("dueDayOfMonth", 1).coerceIn(1, 31)
                         } else null,
+                        weeklyDays = o.optIntList("weeklyDays"),
                         reminderEnabled = o.optBoolean("reminderEnabled", false),
                         reminderDaysBefore = o.optInt("reminderDaysBefore", 2).coerceIn(0, 14),
                         mandatory = o.optBoolean("mandatory", true)
@@ -270,6 +277,7 @@ object DataArchiveSerializer {
                         category = o.optString("category", LedgerCategory.UTILITIES.name),
                         amountPaise = amt,
                         dueDayOfMonth = o.optInt("dueDayOfMonth", 1).coerceIn(1, 31),
+                        weeklyDays = o.optIntList("weeklyDays"),
                         walletId = o.optString("walletId", "wallet_bank"),
                         walletName = o.optString("walletName", "Primary Bank"),
                         payeeUpiId = o.optNullableString("payeeUpiId"),
@@ -294,6 +302,16 @@ object DataArchiveSerializer {
                 truncatedEntries = truncated
             )
         }.getOrElse { RestorableArchiveData() }
+    }
+
+    private fun JSONObject.optIntList(key: String): List<Int> {
+        val arr = optJSONArray(key) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val v = arr.optInt(i, -1)
+                if (v in 1..7) add(v)
+            }
+        }.distinct().sorted()
     }
 
     private fun JSONObject.optNullableString(key: String): String? {

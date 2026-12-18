@@ -1041,7 +1041,7 @@ private fun AuthenticatedContraPayShell(
                                 )
                                 2 -> BillsBudgetsScreen(
                                     data = data,
-                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays, mandatory ->
+                                    onSaveBudget = { id, cat, limit, threshold, mKey, period, occ, title, wKey, dueDay, weeklyDays, remEnabled, remDays, mandatory ->
                                         viewModel.upsertBudget(
                                             budgetId = id,
                                             category = cat,
@@ -1053,6 +1053,7 @@ private fun AuthenticatedContraPayShell(
                                             title = title,
                                             weekKey = wKey,
                                             dueDayOfMonth = dueDay,
+                                            weeklyDays = weeklyDays,
                                             reminderEnabled = remEnabled,
                                             reminderDaysBefore = remDays,
                                             mandatory = mandatory
@@ -1072,13 +1073,14 @@ private fun AuthenticatedContraPayShell(
                                         showNewEntrySheet = true
                                     },
                                     onDeleteBudget = { viewModel.deleteBudget(it) },
-                                    onSaveBill = { id, title, cat, amt, day, wallet, upi, freq, active, remEnabled, remDays ->
+                                    onSaveBill = { id, title, cat, amt, day, weeklyDays, wallet, upi, freq, active, remEnabled, remDays ->
                                         viewModel.upsertBill(
                                             billId = id,
                                             title = title,
                                             category = cat,
                                             amountPaise = amt,
                                             dueDayOfMonth = day,
+                                            weeklyDays = weeklyDays,
                                             wallet = wallet,
                                             payeeUpiId = upi,
                                             frequency = freq,

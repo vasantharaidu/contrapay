@@ -22,7 +22,8 @@ data class ParsedRecurringBillRow(
     val frequency: BillFrequency,
     val dueDay: Int,
     val category: LedgerCategory,
-    val payeeUpiId: String? = null
+    val payeeUpiId: String? = null,
+    val weeklyDays: List<Int> = emptyList()
 )
 
 /**
@@ -42,7 +43,7 @@ object RecurringBillImporter {
         Daily Newspaper, 300, Daily, 1, Other
         Milk Delivery, 420, Weekly, Sun, Groceries
         Fresh Fruits, 500, Weekly, Sat, Groceries
-        Vegetables & Greens, 600, Weekly, Wed, Groceries
+        Vegetables & Greens, 600, Weekly, Mon Wed Sat, Groceries
         ACT Fibernet, 1179, Monthly, 15, Broadband, actfibernet@icici
         Electricity EB Bill, 1850, Monthly, 5, Utilities
         House Rent, 18000, Monthly, 1, Other
@@ -472,9 +473,28 @@ object RecurringBillImporter {
         val frequency = parseFrequency(freqCell) ?: parseFrequency(combinedMeta) ?: inferFrequencyFromTitle(rawTitle)
 
         val dueCell = if (effectiveDueCol >= 0) cells.getOrNull(effectiveDueCol).orEmpty() else ""
-        val dueDay = parseDueDay(dueCell, frequency)
-            ?: (if (!hasHeader) cells.drop(effectiveAmountCol + 1).firstNotNullOfOrNull { parseDueDay(it, frequency) } else null)
-            ?: if (frequency == BillFrequency.WEEKLY) BillFrequency.todayWeekdayOneToSeven() else 1
+        val weeklyDays = if (frequency == BillFrequency.WEEKLY) {
+            val fromDue = parseWeeklyDaysList(dueCell)
+            val fromOtherCells = if (!hasHeader || fromDue.isEmpty()) {
+                cells.drop(effectiveAmountCol + 1).flatMap { parseWeeklyDaysList(it) }
+            } else {
+                // Also gather adjacent trailing weekday cells when user pastes unquoted CSV like "Mon, Wed, Sat"
+                cells.drop(effectiveDueCol + 1)
+                    .takeWhile { parseCellAmountPaise(it) == null && extractUpiId(it) == null }
+                    .flatMap { parseWeeklyDaysList(it) }
+            }
+            val combined = (fromDue + fromOtherCells).distinct().sorted()
+            if (combined.isNotEmpty()) combined else listOf(BillFrequency.todayWeekdayOneToSeven())
+        } else {
+            emptyList()
+        }
+        val dueDay = if (frequency == BillFrequency.WEEKLY) {
+            weeklyDays.first()
+        } else {
+            parseDueDay(dueCell, frequency)
+                ?: (if (!hasHeader) cells.drop(effectiveAmountCol + 1).firstNotNullOfOrNull { parseDueDay(it, frequency) } else null)
+                ?: 1
+        }
 
         val catCell = if (effectiveCatCol >= 0) cells.getOrNull(effectiveCatCol).orEmpty() else ""
         val category = parseCategory(catCell)
@@ -490,7 +510,8 @@ object RecurringBillImporter {
             frequency = frequency,
             dueDay = dueDay,
             category = category,
-            payeeUpiId = upiId
+            payeeUpiId = upiId,
+            weeklyDays = weeklyDays
         )
     }
 
@@ -523,8 +544,17 @@ object RecurringBillImporter {
         if (cleanedTitle.isBlank()) return null
         val tail = line.substring(amountMatch.range.last + 1)
         val frequency = parseFrequency(tail) ?: parseFrequency(line) ?: inferFrequencyFromTitle(cleanedTitle)
-        val dueDay = parseDueDay(tail, frequency)
-            ?: if (frequency == BillFrequency.WEEKLY) BillFrequency.todayWeekdayOneToSeven() else 1
+        val weeklyDays = if (frequency == BillFrequency.WEEKLY) {
+            val found = parseWeeklyDaysList(tail).ifEmpty { parseWeeklyDaysList(line) }
+            if (found.isNotEmpty()) found else listOf(BillFrequency.todayWeekdayOneToSeven())
+        } else {
+            emptyList()
+        }
+        val dueDay = if (frequency == BillFrequency.WEEKLY) {
+            weeklyDays.first()
+        } else {
+            parseDueDay(tail, frequency) ?: 1
+        }
         val category = parseCategory(tail) ?: inferBudgetCategory(cleanedTitle)
 
         return ParsedRecurringBillRow(
@@ -533,7 +563,8 @@ object RecurringBillImporter {
             frequency = frequency,
             dueDay = dueDay,
             category = category,
-            payeeUpiId = upi
+            payeeUpiId = upi,
+            weeklyDays = weeklyDays
         )
     }
 
@@ -646,19 +677,56 @@ object RecurringBillImporter {
         }
     }
 
+    private val WEEKDAY_WORD_REGEX = Regex(
+        """\b(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|weekdays?|weekends?|everyday|all\s*days?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun parseWeeklyDaysList(raw: String): List<Int> {
+        val s = raw.lowercase(Locale.US).trim()
+        if (s.isEmpty()) return emptyList()
+        val found = linkedSetOf<Int>()
+
+        WEEKDAY_WORD_REGEX.findAll(s).forEach { match ->
+            val token = match.value.lowercase(Locale.US).replace(Regex("\\s+"), "")
+            when {
+                token.startsWith("mon") -> found.add(1)
+                token.startsWith("tue") -> found.add(2)
+                token.startsWith("wed") -> found.add(3)
+                token.startsWith("thu") -> found.add(4)
+                token.startsWith("fri") -> found.add(5)
+                token.startsWith("sat") -> found.add(6)
+                token.startsWith("sun") -> found.add(7)
+                token.startsWith("weekday") -> found.addAll(1..5)
+                token.startsWith("weekend") -> found.addAll(6..7)
+                token == "everyday" || token == "alldays" || token == "allday" -> found.addAll(1..7)
+            }
+        }
+        if (found.isNotEmpty()) return found.toList().sorted()
+
+        // Numeric fallback if cell is purely day numbers (e.g. "1, 3, 6" or "7.0")
+        if (s.matches(Regex("""^[1-7](?:\s*[,/\s&]+\s*[1-7])*$"""))) {
+            Regex("""[1-7]""").findAll(s).forEach { m ->
+                m.value.toIntOrNull()?.takeIf { it in 1..7 }?.let { found.add(it) }
+            }
+            if (found.isNotEmpty()) return found.toList().sorted()
+        }
+        val decimalInt = runCatching {
+            BigDecimal(s.replace(",", "")).setScale(0, RoundingMode.HALF_UP).intValueExact()
+        }.getOrNull()
+        if (decimalInt != null && decimalInt in 1..7) {
+            return listOf(decimalInt)
+        }
+        return emptyList()
+    }
+
     private fun parseDueDay(raw: String, frequency: BillFrequency): Int? {
+        if (frequency == BillFrequency.WEEKLY) {
+            return parseWeeklyDaysList(raw).firstOrNull()
+        }
         val s = raw.lowercase(Locale.US).trim()
         if (s.isEmpty()) return null
-        val weekday = when {
-            s.contains("mon") -> 1
-            s.contains("tue") -> 2
-            s.contains("wed") -> 3
-            s.contains("thu") -> 4
-            s.contains("fri") -> 5
-            s.contains("sat") -> 6
-            s.contains("sun") -> 7
-            else -> null
-        }
+        val weekday = parseWeeklyDaysList(s).firstOrNull()
         if (weekday != null) return weekday
 
         // Handle Excel decimal integers like "15.0" or "5.00"
@@ -667,11 +735,7 @@ object RecurringBillImporter {
             bd.setScale(0, RoundingMode.HALF_UP).intValueExact()
         }.getOrNull()
         val num = decimalInt ?: Regex("""\b(\d{1,2})\b""").find(s)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        return if (frequency == BillFrequency.WEEKLY) {
-            if (num in 1..7) num else null
-        } else {
-            if (num in 1..31) num else null
-        }
+        return if (num in 1..31) num else null
     }
 
     private fun parseCategory(raw: String): LedgerCategory? {

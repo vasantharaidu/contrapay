@@ -148,4 +148,53 @@ class RecurringBillImporterTest {
         assertEquals("Broadband", rows[1].title)
         assertEquals(119950L, rows[1].budgetPaise)
     }
+
+    @Test
+    fun parsesMultiWeekdaySchedulesFromCsvAndNotepad() {
+        val text = """
+            Chicken, 900, Weekly, "Mon, Wed, Sat", Groceries
+            Gym Trainer, 1500, Weekly, Mon Wed Sat, Other
+            Fresh Veggies, 600, Weekly, Mon/Wed/Sat, Groceries
+            Tea Snacks 250 weekly tue thu sat Dining
+        """.trimIndent()
+        val rows = RecurringBillImporter.parsePlainTextOrCsv(text)
+        assertEquals(4, rows.size)
+
+        assertEquals(listOf(1, 3, 6), rows[0].weeklyDays)
+        assertEquals(1, rows[0].dueDay)
+        assertEquals(BillFrequency.WEEKLY, rows[0].frequency)
+
+        assertEquals(listOf(1, 3, 6), rows[1].weeklyDays)
+        assertEquals(listOf(1, 3, 6), rows[2].weeklyDays)
+        assertEquals(listOf(2, 4, 6), rows[3].weeklyDays)
+    }
+
+    @Test
+    fun evaluatesMultiWeekdayWeeklyScheduleAcrossWeek() {
+        val monWedSat = listOf(1, 3, 6)
+        assertEquals("Mon, Wed, Sat", BillFrequency.formatWeeklyDaysLabel(monWedSat))
+
+        // On Monday, nothing paid yet -> Due Today (Mon)
+        val monUnpaid = BillFrequency.evaluateWeeklySchedule(monWedSat, todayWeekday = 1, currentWeekKey = "2026-W51", lastPaidMonthKey = null)
+        assertEquals(1, monUnpaid.targetWeekday)
+        assertEquals(0, monUnpaid.daysDelta)
+        assertEquals("2026-W51-1", monUnpaid.activeCycleKey)
+        assertEquals(false, monUnpaid.isAllPaidThisWeek)
+
+        // After paying Monday ("2026-W51-1"), on Tuesday -> Due in 1d (Wed), not overdue
+        val tueAfterMonPaid = BillFrequency.evaluateWeeklySchedule(monWedSat, todayWeekday = 2, currentWeekKey = "2026-W51", lastPaidMonthKey = "2026-W51-1")
+        assertEquals(3, tueAfterMonPaid.targetWeekday)
+        assertEquals(1, tueAfterMonPaid.daysDelta)
+        assertEquals("2026-W51-3", tueAfterMonPaid.activeCycleKey)
+        assertEquals(false, tueAfterMonPaid.isAllPaidThisWeek)
+
+        // On Thursday without paying Wed -> Overdue 1d (Wed)
+        val thuMissedWed = BillFrequency.evaluateWeeklySchedule(monWedSat, todayWeekday = 4, currentWeekKey = "2026-W51", lastPaidMonthKey = "2026-W51-1")
+        assertEquals(3, thuMissedWed.targetWeekday)
+        assertEquals(-1, thuMissedWed.daysDelta)
+
+        // After paying Saturday ("2026-W51-6") -> All paid for the week
+        val satAllPaid = BillFrequency.evaluateWeeklySchedule(monWedSat, todayWeekday = 6, currentWeekKey = "2026-W51", lastPaidMonthKey = "2026-W51-6")
+        assertEquals(true, satAllPaid.isAllPaidThisWeek)
+    }
 }

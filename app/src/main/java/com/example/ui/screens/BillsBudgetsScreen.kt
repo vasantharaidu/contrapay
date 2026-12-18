@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -104,6 +106,7 @@ fun BillsBudgetsScreen(
         title: String?,
         weekKey: String?,
         dueDayOfMonth: Int?,
+        weeklyDays: List<Int>,
         reminderEnabled: Boolean,
         reminderDaysBefore: Int,
         mandatory: Boolean
@@ -122,6 +125,7 @@ fun BillsBudgetsScreen(
         category: LedgerCategory,
         amountPaise: Long,
         dueDay: Int,
+        weeklyDays: List<Int>,
         wallet: AccountWallet,
         payeeUpiId: String?,
         frequency: BillFrequency,
@@ -280,12 +284,18 @@ fun BillsBudgetsScreen(
                         }
                     },
                     onAddToCalendar = { item ->
+                        val itemWeeklyDays = when {
+                            item.sourceBill?.frequencyEnum == BillFrequency.WEEKLY -> item.sourceBill.effectiveWeeklyDays
+                            item.sourceBudget?.budgetPeriodEnum == BudgetPeriod.WEEKLY -> item.sourceBudget.effectiveWeeklyDays
+                            else -> emptyList()
+                        }
                         BudgetReminderHelper.openCalendarReminderIntent(
                             context = context,
                             title = item.title,
                             amountPaise = item.amountPaise,
                             dueDayOfMonth = item.dueDayOfMonth,
-                            reminderDaysBefore = item.reminderDaysBefore
+                            reminderDaysBefore = item.reminderDaysBefore,
+                            weeklyDays = itemWeeklyDays
                         ).onFailure {
                             onShowMessage("No Calendar app available on device")
                         }
@@ -593,12 +603,16 @@ fun BillsBudgetsScreen(
                     onAddExpense = { onAddExpenseForBudget(item.budget) },
                     onAddCalendarAlert = {
                         val dueDay = item.budget.dueDayOfMonth ?: 5
+                        val weeklyDays = if (item.budget.budgetPeriodEnum == BudgetPeriod.WEEKLY) {
+                            item.budget.effectiveWeeklyDays
+                        } else emptyList()
                         BudgetReminderHelper.openCalendarReminderIntent(
                             context = context,
                             title = item.budget.displayTitle,
                             amountPaise = item.remainingPaise.coerceAtLeast(0L).takeIf { it > 0L } ?: item.budget.limitPaise,
                             dueDayOfMonth = dueDay,
-                            reminderDaysBefore = item.budget.reminderDaysBefore
+                            reminderDaysBefore = item.budget.reminderDaysBefore,
+                            weeklyDays = weeklyDays
                         ).onFailure { onShowMessage("No Calendar app detected") }
                     },
                     onDelete = { onDeleteBudget(item.budget.id) }
@@ -655,8 +669,17 @@ fun BillsBudgetsScreen(
                 val fixedBills = data.bills.filter { it.frequencyEnum != BillFrequency.DAILY }
                 val totalBudget = data.bills.sumOf { it.amountPaise }
                 val paidFixedBills = fixedBills.filter { bill ->
-                    val cycle = if (bill.frequencyEnum == BillFrequency.WEEKLY) currentWeekKey else data.currentMonthKey
-                    bill.lastPaidMonthKey == cycle
+                    if (bill.frequencyEnum == BillFrequency.WEEKLY) {
+                        BillFrequency.evaluateWeeklySchedule(
+                            weeklyDays = bill.effectiveWeeklyDays,
+                            todayWeekday = todayWeekday,
+                            currentWeekKey = currentWeekKey,
+                            lastPaidMonthKey = bill.lastPaidMonthKey,
+                            fallbackDay = bill.dueDayOfMonth
+                        ).isAllPaidThisWeek
+                    } else {
+                        bill.lastPaidMonthKey == data.currentMonthKey
+                    }
                 }
                 val fixedActualSum = paidFixedBills.sumOf { it.lastActualPaidPaise ?: it.amountPaise }
                 val dailySpentSum = dailyBills.sumOf { data.dailyBillSpentPaise[it.id] ?: 0L }
@@ -769,8 +792,21 @@ fun BillsBudgetsScreen(
             items(data.bills, key = { it.id }) { bill ->
                 val isDaily = bill.frequencyEnum == BillFrequency.DAILY
                 val isWeekly = bill.frequencyEnum == BillFrequency.WEEKLY
-                val activeCycleKey = if (isWeekly) currentWeekKey else data.currentMonthKey
-                val isPaidThisCycle = !isDaily && bill.lastPaidMonthKey == activeCycleKey
+                val weeklySchedule = if (isWeekly) {
+                    BillFrequency.evaluateWeeklySchedule(
+                        weeklyDays = bill.effectiveWeeklyDays,
+                        todayWeekday = todayWeekday,
+                        currentWeekKey = currentWeekKey,
+                        lastPaidMonthKey = bill.lastPaidMonthKey,
+                        fallbackDay = bill.dueDayOfMonth
+                    )
+                } else null
+                val activeCycleKey = weeklySchedule?.activeCycleKey ?: data.currentMonthKey
+                val isPaidThisCycle = when {
+                    isDaily -> false
+                    weeklySchedule != null -> weeklySchedule.isAllPaidThisWeek
+                    else -> bill.lastPaidMonthKey == activeCycleKey
+                }
 
                 if (isDaily) {
                     val dailySpent = data.dailyBillSpentPaise[bill.id] ?: 0L
@@ -898,16 +934,19 @@ fun BillsBudgetsScreen(
                         }
                     }
                 } else {
-                    val (dueLabel, dueTone, dueIcon) = if (isWeekly) {
-                        val dueWeekday = bill.dueDayOfMonth.coerceIn(1, 7)
-                        val weekdayName = BillFrequency.weekdayShortLabel(dueWeekday)
-                        val delta = dueWeekday - todayWeekday
+                    val weeklyDaysLabel = if (isWeekly) {
+                        BillFrequency.formatWeeklyDaysLabel(bill.effectiveWeeklyDays, bill.dueDayOfMonth)
+                    } else ""
+                    val (dueLabel, dueTone, dueIcon) = if (weeklySchedule != null) {
+                        val targetName = BillFrequency.weekdayShortLabel(weeklySchedule.targetWeekday)
+                        val delta = weeklySchedule.daysDelta
                         when {
                             isPaidThisCycle -> Triple("Paid ($currentWeekKey)", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
-                            delta == 0 -> Triple("Due Today ($weekdayName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                            delta < 0 -> Triple("Overdue ${-delta}d ($weekdayName)", BadgeTone.OWED, Icons.Default.Warning)
-                            delta <= 2 -> Triple("Due in ${delta}d ($weekdayName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                            else -> Triple("Every $weekdayName", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                            delta == 0 -> Triple("Due Today ($targetName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                            delta < 0 -> Triple("Overdue ${-delta}d ($targetName)", BadgeTone.OWED, Icons.Default.Warning)
+                            delta <= 2 -> Triple("Due in ${delta}d ($targetName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                            bill.effectiveWeeklyDays.size > 1 -> Triple(weeklyDaysLabel, BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                            else -> Triple("Every $targetName", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
                         }
                     } else {
                         val daysDelta = bill.dueDayOfMonth - todayDay
@@ -943,12 +982,20 @@ fun BillsBudgetsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(bill.title, style = MaterialTheme.typography.titleMedium)
+                                    val schedulePrefix = if (isWeekly && bill.effectiveWeeklyDays.size > 1) {
+                                        "Weekly ($weeklyDaysLabel)"
+                                    } else {
+                                        bill.frequencyEnum.displayName
+                                    }
+                                    val paidMidWeekTag = if (weeklySchedule != null && !isPaidThisCycle && weeklySchedule.paidThroughDay != null) {
+                                        " • Paid ${BillFrequency.weekdayShortLabel(weeklySchedule.paidThroughDay)}"
+                                    } else ""
                                     val reminderTag = if (bill.reminderEnabled) {
                                         val lead = if (bill.reminderDaysBefore == 0) "on due day" else "${bill.reminderDaysBefore}d before"
                                         " • Remind $lead"
                                     } else ""
                                     Text(
-                                        text = "${bill.frequencyEnum.displayName} • ${bill.walletName}$reminderTag",
+                                        text = "$schedulePrefix • ${bill.walletName}$paidMidWeekTag$reminderTag",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1010,6 +1057,11 @@ fun BillsBudgetsScreen(
                                     }
                                 }
                                 if (!isPaidThisCycle) {
+                                    val markPaidLabel = if (weeklySchedule != null && bill.effectiveWeeklyDays.size > 1) {
+                                        "Mark Paid (${BillFrequency.weekdayShortLabel(weeklySchedule.targetWeekday)})"
+                                    } else {
+                                        "Mark Paid"
+                                    }
                                     Button(
                                         onClick = { payingBill = bill },
                                         modifier = Modifier
@@ -1017,7 +1069,7 @@ fun BillsBudgetsScreen(
                                             .height(44.dp)
                                             .testTag("mark_bill_paid_${bill.id}")
                                     ) {
-                                        Text("Mark Paid")
+                                        Text(markPaidLabel)
                                     }
                                 } else {
                                     val actualDisplay = ContraPaiseEngine.formatInr(bill.lastActualPaidPaise ?: bill.amountPaise)
@@ -1035,8 +1087,9 @@ fun BillsBudgetsScreen(
                                                 context = context,
                                                 title = bill.title,
                                                 amountPaise = bill.amountPaise,
-                                                dueDayOfMonth = bill.dueDayOfMonth,
-                                                reminderDaysBefore = bill.reminderDaysBefore
+                                                dueDayOfMonth = weeklySchedule?.targetWeekday ?: bill.dueDayOfMonth,
+                                                reminderDaysBefore = bill.reminderDaysBefore,
+                                                weeklyDays = if (isWeekly) bill.effectiveWeeklyDays else emptyList()
                                             ).onFailure { onShowMessage("No Calendar app detected") }
                                         }
                                     ) {
@@ -1077,8 +1130,8 @@ fun BillsBudgetsScreen(
                 showBudgetDialog = false
                 editingBudget = null
             },
-            onSave = { id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays, mandatory ->
-                onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, remEnabled, remDays, mandatory)
+            onSave = { id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, weeklyDays, remEnabled, remDays, mandatory ->
+                onSaveBudget(id, cat, limitPaise, threshold, mKey, period, occ, title, wKey, dueDay, weeklyDays, remEnabled, remDays, mandatory)
                 showBudgetDialog = false
                 editingBudget = null
             }
@@ -1125,8 +1178,8 @@ fun BillsBudgetsScreen(
                 editingBill = null
                 billPreset = null
             },
-            onSave = { title, cat, amountPaise, dueDay, wallet, upi, freq, remEnabled, remDays ->
-                onSaveBill(editingBill?.id, title, cat, amountPaise, dueDay, wallet, upi, freq, true, remEnabled, remDays)
+            onSave = { title, cat, amountPaise, dueDay, weeklyDays, wallet, upi, freq, remEnabled, remDays ->
+                onSaveBill(editingBill?.id, title, cat, amountPaise, dueDay, weeklyDays, wallet, upi, freq, true, remEnabled, remDays)
                 showBillDialog = false
                 editingBill = null
                 billPreset = null
@@ -1158,7 +1211,17 @@ fun BillsBudgetsScreen(
 
     val billBeingPaid = payingBill
     if (billBeingPaid != null) {
-        val cycle = if (billBeingPaid.frequencyEnum == BillFrequency.WEEKLY) currentWeekKey else data.currentMonthKey
+        val cycle = if (billBeingPaid.frequencyEnum == BillFrequency.WEEKLY) {
+            BillFrequency.evaluateWeeklySchedule(
+                weeklyDays = billBeingPaid.effectiveWeeklyDays,
+                todayWeekday = todayWeekday,
+                currentWeekKey = currentWeekKey,
+                lastPaidMonthKey = billBeingPaid.lastPaidMonthKey,
+                fallbackDay = billBeingPaid.dueDayOfMonth
+            ).activeCycleKey
+        } else {
+            data.currentMonthKey
+        }
         RecordRecurringPaymentDialog(
             bill = billBeingPaid,
             cycleKey = cycle,
@@ -1332,7 +1395,12 @@ private fun BudgetProgressCard(
             val catTag = if (!item.budget.title.isNullOrBlank()) "${item.budget.categoryEnum.displayName} • " else ""
             "${catTag}Monthly • ${item.budget.monthKey}"
         }
-        BudgetPeriod.WEEKLY -> "Weekly • ${item.budget.weekKey ?: BillFrequency.currentWeekKey()}"
+        BudgetPeriod.WEEKLY -> {
+            val daysText = if (item.budget.effectiveWeeklyDays.isNotEmpty()) {
+                " (${BillFrequency.formatWeeklyDaysLabel(item.budget.effectiveWeeklyDays)})"
+            } else ""
+            "Weekly$daysText • ${item.budget.weekKey ?: BillFrequency.currentWeekKey()}"
+        }
         BudgetPeriod.OCCASION -> item.budget.occasionTypeEnum.displayName
     }
 
@@ -1379,11 +1447,16 @@ private fun BudgetProgressCard(
                 SemanticStatusPill(label = statusLabel, tone = tone)
             }
 
-            if (item.budget.reminderEnabled && item.budget.dueDayOfMonth != null) {
+            if (item.budget.reminderEnabled && (item.budget.dueDayOfMonth != null || item.budget.effectiveWeeklyDays.isNotEmpty())) {
                 val leadText = if (item.budget.reminderDaysBefore == 0) {
                     "on due day"
                 } else {
                     "${item.budget.reminderDaysBefore}d before"
+                }
+                val dueInfo = if (item.budget.budgetPeriodEnum == BudgetPeriod.WEEKLY) {
+                    "Every ${BillFrequency.formatWeeklyDaysLabel(item.budget.effectiveWeeklyDays)}"
+                } else {
+                    "Due Day ${item.budget.dueDayOfMonth}"
                 }
                 Row(
                     modifier = Modifier
@@ -1401,7 +1474,7 @@ private fun BudgetProgressCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Due Day ${item.budget.dueDayOfMonth} • Remind $leadText",
+                        text = "$dueInfo • Remind $leadText",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.weight(1f)
@@ -1587,13 +1660,14 @@ private fun MarkBudgetPaidDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddBillDialog(
     wallets: List<AccountWallet>,
     existingBill: RecurringBill? = null,
     preset: RecurringBillPreset? = null,
     onDismiss: () -> Unit,
-    onSave: (String, LedgerCategory, Long, Int, AccountWallet, String?, BillFrequency, Boolean, Int) -> Unit
+    onSave: (String, LedgerCategory, Long, Int, List<Int>, AccountWallet, String?, BillFrequency, Boolean, Int) -> Unit
 ) {
     val context = LocalContext.current
     val categories = remember { LedgerCategory.entries.filter { it.budgetEligible } }
@@ -1623,12 +1697,12 @@ private fun AddBillDialog(
     var dueDayInput by remember(existingBill?.id) {
         mutableStateOf((existingBill?.dueDayOfMonth ?: 5).toString())
     }
-    var selectedWeekday by remember(existingBill?.id, preset) {
+    var selectedWeekdays by remember(existingBill?.id, preset) {
         mutableStateOf(
             if (existingBill != null && existingBill.frequencyEnum == BillFrequency.WEEKLY) {
-                existingBill.dueDayOfMonth.coerceIn(1, 7)
+                existingBill.effectiveWeeklyDays
             } else {
-                preset?.defaultWeekday ?: 7
+                listOf(preset?.defaultWeekday ?: 7)
             }
         )
     }
@@ -1725,17 +1799,59 @@ private fun AddBillDialog(
                     }
                 }
                 if (selectedFreq == BillFrequency.WEEKLY) {
-                    Text("Repeats Every:", style = MaterialTheme.typography.labelMedium)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items((1..7).toList()) { day ->
+                    Text(
+                        text = "Repeat Days (tap one or more, e.g. Mon, Wed, Sat):",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        (1..7).forEach { day ->
+                            val isSelected = day in selectedWeekdays
                             FilterChip(
-                                selected = selectedWeekday == day,
-                                onClick = { selectedWeekday = day },
+                                selected = isSelected,
+                                onClick = {
+                                    selectedWeekdays = if (isSelected) {
+                                        if (selectedWeekdays.size > 1) {
+                                            selectedWeekdays - day
+                                        } else {
+                                            selectedWeekdays
+                                        }
+                                    } else {
+                                        (selectedWeekdays + day).distinct().sorted()
+                                    }
+                                },
                                 label = { Text(BillFrequency.weekdayShortLabel(day)) },
                                 modifier = Modifier.testTag("bill_weekday_$day")
                             )
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedWeekdays == listOf(1, 3, 6),
+                            onClick = { selectedWeekdays = listOf(1, 3, 6) },
+                            label = { Text("Mon/Wed/Sat") },
+                            modifier = Modifier.testTag("bill_preset_mon_wed_sat")
+                        )
+                        FilterChip(
+                            selected = selectedWeekdays == listOf(1, 2, 3, 4, 5),
+                            onClick = { selectedWeekdays = listOf(1, 2, 3, 4, 5) },
+                            label = { Text("Weekdays") },
+                            modifier = Modifier.testTag("bill_preset_weekdays")
+                        )
+                        FilterChip(
+                            selected = selectedWeekdays == listOf(6, 7),
+                            onClick = { selectedWeekdays = listOf(6, 7) },
+                            label = { Text("Weekends") },
+                            modifier = Modifier.testTag("bill_preset_weekends")
+                        )
+                    }
+                    Text(
+                        text = "Selected: ${BillFrequency.formatWeeklyDaysLabel(selectedWeekdays)} (${selectedWeekdays.size}×/week)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
 
                 if (selectedFreq != BillFrequency.DAILY) {
@@ -1822,9 +1938,14 @@ private fun AddBillDialog(
             Button(
                 onClick = {
                     val paise = ContraPaiseEngine.parseInrToPaise(amountInput)
+                    val normalizedWeeklyDays = if (selectedFreq == BillFrequency.WEEKLY) {
+                        BillFrequency.normalizeWeeklyDays(selectedWeekdays, 1)
+                    } else {
+                        emptyList()
+                    }
                     val dueDay = when (selectedFreq) {
                         BillFrequency.DAILY -> 1
-                        BillFrequency.WEEKLY -> selectedWeekday
+                        BillFrequency.WEEKLY -> normalizedWeeklyDays.first()
                         else -> dueDayInput.toIntOrNull()
                     }
                     when {
@@ -1836,6 +1957,7 @@ private fun AddBillDialog(
                             selectedCategory,
                             paise,
                             dueDay,
+                            normalizedWeeklyDays,
                             selectedWallet,
                             payeeUpi.trim().takeIf { it.isNotEmpty() },
                             selectedFreq,
