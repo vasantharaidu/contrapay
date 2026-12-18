@@ -447,25 +447,37 @@ object ContraPaiseEngine {
         groupName: String,
         inviteCode: String,
         inviterName: String,
-        language: AppLanguage
-    ): String = when (language) {
-        AppLanguage.TA ->
-            "வணக்கம்! \"$groupName\" குழுவில் ContraPay மூலம் இணைய $inviterName உங்களை அழைக்கிறார்.\n\nஅழைப்பு குறியீடு (Invite Code): $inviteCode\n\nContraPay செயலி -> Contra & Groups -> Join Group என்பதில் இந்த குறியீட்டை உள்ளிடவும்."
-        AppLanguage.TANGLISH ->
-            "Hi! $inviterName ungalai \"$groupName\" group-la ContraPay-la join panna invite panranga.\n\nInvite Code: $inviteCode\n\nContraPay open panni -> Contra & Groups -> Join Group-la indha code enter pannunga!"
-        AppLanguage.EN ->
-            "Hi! $inviterName invited you to join the \"$groupName\" group on ContraPay to track shared expenses & instant Contra Net-Off settlements.\n\nInvite Code: $inviteCode\n\nOpen ContraPay -> Contra & Groups -> Join Group and enter code $inviteCode."
+        language: AppLanguage,
+        downloadUrl: String? = null
+    ): String {
+        val base = when (language) {
+            AppLanguage.TA ->
+                "வணக்கம்! \"$groupName\" குழுவில் ContraPay மூலம் இணைய $inviterName உங்களை அழைக்கிறார்.\n\nஅழைப்பு குறியீடு (Invite Code): $inviteCode\n\nContraPay செயலி -> Contra & Groups -> Join Group என்பதில் இந்த குறியீட்டை உள்ளிடவும்."
+            AppLanguage.TANGLISH ->
+                "Hi! $inviterName ungalai \"$groupName\" group-la ContraPay-la join panna invite panranga.\n\nInvite Code: $inviteCode\n\nContraPay open panni -> Contra & Groups -> Join Group-la indha code enter pannunga!"
+            AppLanguage.EN ->
+                "Hi! $inviterName invited you to join the \"$groupName\" group on ContraPay to track shared expenses & instant Contra Net-Off settlements.\n\nInvite Code: $inviteCode\n\nOpen ContraPay -> Contra & Groups -> Join Group and enter code $inviteCode."
+        }
+        val cleanUrl = downloadUrl?.trim()?.takeIf { it.isNotBlank() } ?: return base
+        return "$base\n\nDownload ContraPay App File: $cleanUrl"
     }
 
     fun buildAppInviteMessage(
         inviterName: String,
         optionalGroup: com.example.data.SharedGroup?,
-        language: AppLanguage
+        language: AppLanguage,
+        downloadUrl: String? = null
     ): String {
         if (optionalGroup != null) {
-            return buildGroupInviteMessage(optionalGroup.name, optionalGroup.inviteCode, inviterName, language)
+            return buildGroupInviteMessage(
+                groupName = optionalGroup.name,
+                inviteCode = optionalGroup.inviteCode,
+                inviterName = inviterName,
+                language = language,
+                downloadUrl = downloadUrl
+            )
         }
-        return when (language) {
+        val base = when (language) {
             AppLanguage.TA ->
                 "வணக்கம்! குடும்ப செலவுகள், குழு கணக்குகள் மற்றும் Contra Net-Off தீர்வுகளை எளிதாக நிர்வகிக்க $inviterName உங்களை ContraPay செயலியில் இணைய அழைக்கிறார்!"
             AppLanguage.TANGLISH ->
@@ -473,6 +485,8 @@ object ContraPaiseEngine {
             AppLanguage.EN ->
                 "Hi! $inviterName invited you to ContraPay — track household expenses, shared groups, and instant Contra Net-Off settlements in exact INR paise!"
         }
+        val cleanUrl = downloadUrl?.trim()?.takeIf { it.isNotBlank() } ?: return base
+        return "$base\n\nDownload ContraPay App File: $cleanUrl"
     }
 }
 

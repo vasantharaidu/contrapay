@@ -21,15 +21,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,7 +48,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.AppReleaseNote
@@ -89,14 +96,26 @@ fun AppUpdateSubScreen(
 ) {
     val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US) }
+    val currentVersion = BuildConfig.VERSION_NAME
 
-    LaunchedEffect(Unit) {
+    var shareDownloadInfo by remember(updateState) {
+        mutableStateOf(
+            AppUpdateManager.resolveShareDownloadFromState(updateState)
+                ?: AppUpdateManager.ShareDownloadInfo(
+                    downloadUrl = AppUpdateManager.LATEST_RELEASE_PAGE_URL,
+                    versionLabel = "v$currentVersion",
+                    isDirectApkFile = false
+                )
+        )
+    }
+
+    LaunchedEffect(updateState) {
         if (updateState is UpdateCheckState.Idle && playUpdateState is PlayInAppUpdateState.Idle) {
             onCheckNow()
         }
+        shareDownloadInfo = AppUpdateManager.fetchLatestShareDownloadInfo(updateState)
     }
 
-    val currentVersion = BuildConfig.VERSION_NAME
     val isChecking = updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking
     val lastCheckedLabel = remember(updatePrefs.lastCheckedMillis, updateState) {
         val ts = when (updateState) {
@@ -466,6 +485,79 @@ fun AppUpdateSubScreen(
                             onCheckedChange = onToggleAutoCheck,
                             modifier = Modifier.testTag("auto_update_switch")
                         )
+                    }
+                }
+            }
+
+            // 4. Share App Download File Link Card
+            item(key = "share_app_download_card") {
+                ContraCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Share App Download Link",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (shareDownloadInfo.isDirectApkFile) {
+                                "Share the direct APK installation file link (${shareDownloadInfo.versionLabel}) with family or group members."
+                            } else {
+                                "Share the latest ContraPay release download link so others can install the app file easily."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = shareDownloadInfo.downloadUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(context, "ContraPay Download Link", shareDownloadInfo.downloadUrl)
+                                    onShowMessage("Copied app download link")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("update_copy_download_link_button")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Link", maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    val shareBody = "Download ContraPay App File (${shareDownloadInfo.versionLabel}):\n${shareDownloadInfo.downloadUrl}"
+                                    AppUpdateManager.shareAppDownloadLink(context, shareBody)
+                                        .onFailure { onShowMessage("Could not open share sheet") }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("share_app_download_link_button")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share App Link", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }

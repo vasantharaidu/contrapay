@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
@@ -38,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +51,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppUpdateManager
 import com.example.data.GroupExpense
 import com.example.data.GroupType
 import com.example.data.LedgerCategory
@@ -195,6 +199,7 @@ fun InviteShareDialog(
     targetGroup: SharedGroup?,
     availableGroups: List<SharedGroup> = emptyList(),
     initialPhone: String? = null,
+    initialDownloadUrl: String? = null,
     onDismiss: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -203,21 +208,46 @@ fun InviteShareDialog(
 
     var selectedGroup by remember { mutableStateOf(targetGroup) }
     var phone by remember { mutableStateOf(initialPhone ?: "") }
-    var message by remember(selectedGroup, language) {
+    var downloadInfo by remember {
+        mutableStateOf(
+            AppUpdateManager.ShareDownloadInfo(
+                downloadUrl = initialDownloadUrl?.takeIf { it.isNotBlank() }
+                    ?: AppUpdateManager.LATEST_RELEASE_PAGE_URL,
+                versionLabel = "Latest",
+                isDirectApkFile = initialDownloadUrl?.endsWith(".apk", ignoreCase = true) == true
+            )
+        )
+    }
+    var userEditedMessage by remember { mutableStateOf(false) }
+    var message by remember(selectedGroup, language, downloadInfo.downloadUrl) {
         mutableStateOf(
             ContraPaiseEngine.buildAppInviteMessage(
                 inviterName = inviterName,
                 optionalGroup = selectedGroup,
-                language = language
+                language = language,
+                downloadUrl = downloadInfo.downloadUrl
             )
         )
+    }
+
+    LaunchedEffect(Unit) {
+        val resolved = AppUpdateManager.fetchLatestShareDownloadInfo()
+        downloadInfo = resolved
+        if (!userEditedMessage) {
+            message = ContraPaiseEngine.buildAppInviteMessage(
+                inviterName = inviterName,
+                optionalGroup = selectedGroup,
+                language = language,
+                downloadUrl = resolved.downloadUrl
+            )
+        }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (selectedGroup != null) "Invite to ${selectedGroup!!.name}" else "Invite to ContraPay"
+                if (selectedGroup != null) "Invite & Share App Link" else "Share ContraPay App Link"
             )
         },
         text = {
@@ -225,6 +255,80 @@ fun InviteShareDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (downloadInfo.isDirectApkFile) {
+                                    "DIRECT APK FILE LINK (${downloadInfo.versionLabel})"
+                                } else {
+                                    "APP DOWNLOAD LINK (${downloadInfo.versionLabel})"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            text = downloadInfo.downloadUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(context, "ContraPay Download Link", downloadInfo.downloadUrl)
+                                    onShowMessage("Copied app download link")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("copy_app_download_link_button")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Link", maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    val fileShareText = "Download ContraPay App File (${downloadInfo.versionLabel}):\n${downloadInfo.downloadUrl}"
+                                    AppUpdateManager.shareAppDownloadLink(context, fileShareText)
+                                        .onFailure { onShowMessage("Could not open share sheet") }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("share_download_link_only_button")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share Link", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
                 if (targetGroup == null && availableGroups.isNotEmpty()) {
                     Text("Include a Group Invite Code (optional)", style = MaterialTheme.typography.labelMedium)
                     FlowRow(
@@ -233,13 +337,19 @@ fun InviteShareDialog(
                     ) {
                         FilterChip(
                             selected = selectedGroup == null,
-                            onClick = { selectedGroup = null },
+                            onClick = {
+                                userEditedMessage = false
+                                selectedGroup = null
+                            },
                             label = { Text("App Only") }
                         )
                         availableGroups.forEach { grp ->
                             FilterChip(
                                 selected = selectedGroup?.id == grp.id,
-                                onClick = { selectedGroup = grp },
+                                onClick = {
+                                    userEditedMessage = false
+                                    selectedGroup = grp
+                                },
                                 label = { Text("${grp.name} (${grp.inviteCode})") }
                             )
                         }
@@ -277,7 +387,9 @@ fun InviteShareDialog(
                                     copyToClipboard(context, "ContraPay Invite Code", grp.inviteCode)
                                     onShowMessage("Copied invite code ${grp.inviteCode}")
                                 },
-                                modifier = Modifier.testTag("copy_invite_code_button")
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("copy_invite_code_button")
                             ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -297,8 +409,11 @@ fun InviteShareDialog(
 
                 OutlinedTextField(
                     value = message,
-                    onValueChange = { message = it },
-                    label = { Text("Editable Invite Message") },
+                    onValueChange = {
+                        userEditedMessage = true
+                        message = it
+                    },
+                    label = { Text("Invite & Download Message") },
                     minLines = 4,
                     maxLines = 7,
                     modifier = Modifier.fillMaxWidth()
@@ -317,11 +432,11 @@ fun InviteShareDialog(
                                 }
                                 context.startActivity(intent)
                             } catch (_: Exception) {
-                                shareTextIntent(context, message, "Invite to ContraPay")
+                                shareTextIntent(context, message, "Share ContraPay App Link")
                             }
                             onDismiss()
                         },
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("send_whatsapp_invite_button")
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("send_whatsapp_invite_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -329,14 +444,14 @@ fun InviteShareDialog(
                     }
                     FilledTonalButton(
                         onClick = {
-                            shareTextIntent(context, message, "Invite to ContraPay")
+                            shareTextIntent(context, message, "Share ContraPay App Link")
                             onDismiss()
                         },
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("native_share_invite_button")
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("native_share_invite_button")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Share", maxLines = 1)
+                        Text("Share All", maxLines = 1)
                     }
                 }
             }

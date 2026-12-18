@@ -1306,11 +1306,13 @@ private fun AuthenticatedContraPayShell(
 
     if (showAppInviteDialog && currentData != null) {
         val ownerName = currentData.profile?.displayName?.ifBlank { userDisplayName } ?: userDisplayName
+        val cachedDownloadUrl = AppUpdateManager.resolveShareDownloadFromState(updateCheckState)?.downloadUrl
         InviteShareDialog(
             inviterName = ownerName,
             targetGroup = null,
             availableGroups = currentData.groups,
             initialPhone = null,
+            initialDownloadUrl = cachedDownloadUrl,
             onDismiss = { showAppInviteDialog = false },
             onShowMessage = { viewModel.showMessage(it) }
         )

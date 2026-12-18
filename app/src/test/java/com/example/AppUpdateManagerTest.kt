@@ -157,4 +157,46 @@ class AppUpdateManagerTest {
         assertTrue(AppUpdateManager.isRemoteNewer(sameSemverNewerBuild, "1.8.0", 23))
         assertFalse(AppUpdateManager.isRemoteNewer(sameSemverNewerBuild, "1.8.0", 24))
     }
+
+    @Test
+    fun resolveShareDownloadFromState_prefersDirectApkDownloadUrl() {
+        val release = AppReleaseNote(
+            versionName = "1.8.24",
+            releaseDate = "2026-12-18",
+            title = "ContraPay v1.8.24",
+            highlights = listOf("Latest build"),
+            releaseUrl = "https://github.com/vasantharaidu/contrapay/releases/tag/v1.8.24",
+            apkDownloadUrl = "https://github.com/vasantharaidu/contrapay/releases/download/v1.8.24/ContraPay-v1.8.24.apk",
+            isFromRemote = true,
+            buildNumber = 24
+        )
+        val state = com.example.data.UpdateCheckState.UpToDate(
+            currentVersion = "1.8.24",
+            latestVersion = "1.8.24",
+            history = listOf(release),
+            checkedAtMillis = 1L,
+            detailNote = "Up to date"
+        )
+
+        val resolved = AppUpdateManager.resolveShareDownloadFromState(state)
+        assertNotNull(resolved)
+        assertTrue(resolved!!.isDirectApkFile)
+        assertEquals(
+            "https://github.com/vasantharaidu/contrapay/releases/download/v1.8.24/ContraPay-v1.8.24.apk",
+            resolved.downloadUrl
+        )
+    }
+
+    @Test
+    fun buildAppInviteMessage_includesAppDownloadFileUrl() {
+        val apkUrl = "https://github.com/vasantharaidu/contrapay/releases/download/v1.8.24/ContraPay-v1.8.24.apk"
+        val msg = com.example.domain.ContraPaiseEngine.buildAppInviteMessage(
+            inviterName = "Vasanth",
+            optionalGroup = null,
+            language = com.example.data.AppLanguage.EN,
+            downloadUrl = apkUrl
+        )
+        assertTrue(msg.contains(apkUrl))
+        assertTrue(msg.contains("Download ContraPay App File"))
+    }
 }

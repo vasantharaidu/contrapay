@@ -95,6 +95,7 @@ object AppUpdateManager {
     const val REPO_NAME = "contrapay"
     const val REPO_BASE_URL = "https://github.com/$REPO_OWNER/$REPO_NAME"
     const val RELEASES_PAGE_URL = "$REPO_BASE_URL/releases"
+    const val LATEST_RELEASE_PAGE_URL = "$RELEASES_PAGE_URL/latest"
     const val ACTIONS_PAGE_URL = "$REPO_BASE_URL/actions"
     const val COMMITS_PAGE_URL = "$REPO_BASE_URL/commits"
     private const val REPO_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME"
@@ -347,6 +348,116 @@ object AppUpdateManager {
                 context.startActivity(chooser)
             }
         }
+    }
+
+    data class ShareDownloadInfo(
+        val downloadUrl: String,
+        val versionLabel: String,
+        val isDirectApkFile: Boolean
+    )
+
+    fun resolveShareDownloadFromState(updateState: UpdateCheckState?): ShareDownloadInfo? {
+        val candidates: List<AppReleaseNote> = when (updateState) {
+            is UpdateCheckState.UpdateAvailable -> listOf(updateState.latestRelease) + updateState.history
+            is UpdateCheckState.UpToDate -> updateState.history
+            is UpdateCheckState.Error -> updateState.history
+            else -> emptyList()
+        }
+        val directApkRelease = candidates.firstOrNull { !it.apkDownloadUrl.isNullOrBlank() && isVerifiedContraPayUrl(it.apkDownloadUrl) }
+        if (directApkRelease != null) {
+            return ShareDownloadInfo(
+                downloadUrl = directApkRelease.apkDownloadUrl!!.trim(),
+                versionLabel = directApkRelease.displayVersionLabel,
+                isDirectApkFile = true
+            )
+        }
+        val remoteRelease = candidates.firstOrNull { it.isFromRemote && !it.isActionsBuild && isVerifiedContraPayUrl(it.releaseUrl) }
+        if (remoteRelease != null) {
+            return ShareDownloadInfo(
+                downloadUrl = remoteRelease.releaseUrl!!.trim(),
+                versionLabel = remoteRelease.displayVersionLabel,
+                isDirectApkFile = false
+            )
+        }
+        return null
+    }
+
+    suspend fun fetchLatestShareDownloadInfo(
+        cachedState: UpdateCheckState? = null
+    ): ShareDownloadInfo = withContext(Dispatchers.IO) {
+        resolveShareDownloadFromState(cachedState)?.let { cached ->
+            if (cached.isDirectApkFile) return@withContext cached
+        }
+
+        val releases = runCatching { fetchGitHubReleases() }.getOrNull().orEmpty()
+        val releaseWithApk = releases
+            .sortedWith { a, b -> compareVersions(b.versionName, a.versionName) }
+            .firstOrNull { !it.apkDownloadUrl.isNullOrBlank() && isVerifiedContraPayUrl(it.apkDownloadUrl) }
+        if (releaseWithApk != null) {
+            return@withContext ShareDownloadInfo(
+                downloadUrl = releaseWithApk.apkDownloadUrl!!.trim(),
+                versionLabel = releaseWithApk.displayVersionLabel,
+                isDirectApkFile = true
+            )
+        }
+
+        val latestRedirect = runCatching { fetchLatestReleaseViaRedirect() }.getOrNull()
+        if (latestRedirect != null) {
+            val tag = "v${latestRedirect.normalizedVersion}"
+            val expectedApkUrl = "$REPO_BASE_URL/releases/download/$tag/ContraPay-$tag.apk"
+            if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
+                return@withContext ShareDownloadInfo(
+                    downloadUrl = expectedApkUrl,
+                    versionLabel = latestRedirect.displayVersionLabel,
+                    isDirectApkFile = true
+                )
+            }
+            val safeReleaseUrl = latestRedirect.releaseUrl?.takeIf { isVerifiedContraPayUrl(it) } ?: LATEST_RELEASE_PAGE_URL
+            return@withContext ShareDownloadInfo(
+                downloadUrl = safeReleaseUrl,
+                versionLabel = latestRedirect.displayVersionLabel,
+                isDirectApkFile = false
+            )
+        }
+
+        resolveShareDownloadFromState(cachedState) ?: ShareDownloadInfo(
+            downloadUrl = LATEST_RELEASE_PAGE_URL,
+            versionLabel = "v${normalizeVersion(currentInstalledVersion())}",
+            isDirectApkFile = false
+        )
+    }
+
+    private fun isUrlReachable(urlString: String): Boolean {
+        return runCatching {
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "ContraPay-Android/${BuildConfig.VERSION_NAME}")
+            }
+            try {
+                conn.responseCode in 200..399
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    fun shareAppDownloadLink(
+        context: Context,
+        shareText: String,
+        chooserTitle: String = "Share ContraPay App Download Link"
+    ): Result<Unit> = runCatching {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Download ContraPay App")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 
     suspend fun checkForUpdates(

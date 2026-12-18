@@ -202,13 +202,13 @@ fun ProfileScreen(
             )
         }
 
-        // Prominent Invite Friends & Groups Card
+        // Prominent Invite Friends, Share App Download Link & Groups Card
         item(key = "menu_invite_friends") {
             ProfileMenuCard(
                 icon = Icons.Default.GroupAdd,
-                title = "Invite Friends & Groups",
-                subtitle = if (data.groups.isEmpty()) "Share ContraPay via WhatsApp or native share" else "Share invite codes for ${data.groups.size} active group(s)",
-                badge = "Invite",
+                title = "Share App Link & Invite Friends",
+                subtitle = if (data.groups.isEmpty()) "Share direct app download file link via WhatsApp or Share" else "Share app download link & invite codes for ${data.groups.size} group(s)",
+                badge = "Share",
                 onClick = onOpenInvite,
                 testTag = "menu_invite_friends"
             )
