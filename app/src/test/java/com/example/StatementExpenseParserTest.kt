@@ -1,13 +1,17 @@
 package com.example
 
 import com.example.data.EntryType
+import com.example.data.LearnedCategoryRule
 import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
+import com.example.data.StatementEntryMeta
 import com.example.domain.PdfTextExtractionResult
 import com.example.domain.StatementAnalysisSummary
 import com.example.domain.StatementExpenseParser
 import com.example.domain.StatementPdfAndFileReader
 import com.example.domain.StatementSource
+import com.example.ui.screens.CategoryWindow
+import com.example.ui.screens.matchesAnalyticsWindow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -409,5 +413,86 @@ class StatementExpenseParserTest {
             zos.closeEntry()
         }
         return out.toByteArray()
+    }
+
+    @Test
+    fun formatsExtractsAndPreservesStatementEntryMetaWithin240Chars() {
+        val longBody = "UPI/DR/123456789012/APOLLO PHARMACY CHENNAI " + "x".repeat(260)
+        val formatted = StatementEntryMeta.formatTaggedNote(
+            importSourceLabel = "GPay",
+            customCategoryName = "Medical",
+            bodyNote = longBody
+        )
+        assertTrue(formatted != null && formatted.length <= 240)
+        assertEquals("Imported from GPay", StatementEntryMeta.extractImportSource(formatted))
+        assertEquals("Medical", StatementEntryMeta.extractCustomCategory(formatted))
+        assertTrue(StatementEntryMeta.stripMetaTags(formatted).startsWith("UPI/DR/123456789012/APOLLO"))
+        assertFalse(StatementEntryMeta.stripMetaTags(formatted).contains("[Imported from"))
+        assertFalse(StatementEntryMeta.stripMetaTags(formatted).contains("[Category:"))
+    }
+
+    @Test
+    fun appliesSmartCategoriesFromPastLedgerAndSavedMappingsAndGroupsCustomCategories() {
+        val novMillis = StatementExpenseParser.parseFlexibleDateMillis("10/11/2026")!!
+        val pastEntries = listOf(
+            LedgerEntry(
+                id = "past_1",
+                title = "Apollo Pharmacy",
+                entryType = EntryType.DEBIT_SELAVU.name,
+                amountPaise = 85_000L,
+                category = LedgerCategory.OTHER.name,
+                note = "[Imported from GPay] [Category: Medical] Medicine",
+                entryDateMillis = novMillis
+            )
+        )
+        val savedMappings = mapOf(
+            "sunshine school" to LearnedCategoryRule(
+                baseCategory = LedgerCategory.OTHER,
+                customCategoryName = "School Fees"
+            )
+        )
+        val csv = """
+            Date,Narration,Debit,Credit
+            05/12/2026,UPI/DR/5551/APOLLO PHARMACY/apollo@icici,640.00,
+            08/12/2026,UPI/DR/5552/SUNSHINE SCHOOL/sunshine@hdfc,2500.00,
+            10/12/2026,UPI/DR/5553/SWIGGY/swiggy@okaxis,450.00,
+        """.trimIndent()
+
+        val parsed = StatementExpenseParser.parseTextContent(csv, "dec_bank.csv")
+        val smart = StatementExpenseParser.applySmartCategoriesFromHistory(parsed, pastEntries, savedMappings)
+
+        val apollo = smart.transactions.first { it.title.contains("Apollo", ignoreCase = true) }
+        val school = smart.transactions.first { it.title.contains("Sunshine", ignoreCase = true) }
+        assertEquals("Medical", apollo.effectiveCategoryLabel)
+        assertTrue(apollo.learnedFromPast)
+        assertEquals("School Fees", school.effectiveCategoryLabel)
+        assertTrue(school.learnedFromPast)
+
+        val breakdown = StatementAnalysisSummary.computeCategoryBreakdown(smart.transactions)
+        assertTrue(breakdown.any { it.displayName == "Medical" && it.totalPaise == 64_000L })
+        assertTrue(breakdown.any { it.displayName == "School Fees" && it.totalPaise == 250_000L })
+        assertTrue(breakdown.any { it.displayName == LedgerCategory.DINING.displayName && it.totalPaise == 45_000L })
+    }
+
+    @Test
+    fun matchesExpandedAnalyticsTimeWindowsIncludingYearRollover() {
+        // Current month: Dec 2026
+        assertTrue(matchesAnalyticsWindow("2026-11", CategoryWindow.LAST_MONTH, "2026-12"))
+        assertFalse(matchesAnalyticsWindow("2026-12", CategoryWindow.LAST_MONTH, "2026-12"))
+        assertTrue(matchesAnalyticsWindow("2026-12", CategoryWindow.THIS_MONTH, "2026-12"))
+        assertTrue(matchesAnalyticsWindow("2026-10", CategoryWindow.THIS_QUARTER, "2026-12"))
+        assertFalse(matchesAnalyticsWindow("2026-09", CategoryWindow.THIS_QUARTER, "2026-12"))
+        assertTrue(matchesAnalyticsWindow("2026-07", CategoryWindow.LAST_6_MONTHS, "2026-12"))
+        assertFalse(matchesAnalyticsWindow("2026-06", CategoryWindow.LAST_6_MONTHS, "2026-12"))
+        assertTrue(matchesAnalyticsWindow("2026-01", CategoryWindow.THIS_YEAR, "2026-12"))
+        assertFalse(matchesAnalyticsWindow("2025-12", CategoryWindow.THIS_YEAR, "2026-12"))
+        assertTrue(matchesAnalyticsWindow("2024-03", CategoryWindow.ALL_TIME, "2026-12"))
+
+        // Year rollover: Jan 2026
+        assertTrue(matchesAnalyticsWindow("2025-12", CategoryWindow.LAST_MONTH, "2026-01"))
+        assertTrue(matchesAnalyticsWindow("2026-01", CategoryWindow.THIS_QUARTER, "2026-01"))
+        assertFalse(matchesAnalyticsWindow("2025-12", CategoryWindow.THIS_QUARTER, "2026-01"))
+        assertTrue(matchesAnalyticsWindow("2025-08", CategoryWindow.LAST_6_MONTHS, "2026-01"))
+        assertFalse(matchesAnalyticsWindow("2025-07", CategoryWindow.LAST_6_MONTHS, "2026-01"))
     }
 }

@@ -1338,19 +1338,86 @@ class ContraPayViewModel(
 
     // ==================== GPAY & BANK STATEMENT ANALYZER ====================
 
+    private val _customCategoryPrefs = MutableStateFlow(com.example.data.StatementCategoryPrefs())
+    val customCategoryPrefs: StateFlow<com.example.data.StatementCategoryPrefs> = _customCategoryPrefs.asStateFlow()
+    private var categoryStoreRef: com.example.data.StatementCategoryStore? = null
+
+    fun attachCategoryStore(context: android.content.Context) {
+        if (categoryStoreRef != null) return
+        val store = com.example.data.StatementCategoryStore(context.applicationContext)
+        categoryStoreRef = store
+        viewModelScope.launch {
+            store.prefsFlow(currentUserId).collect { prefs ->
+                _customCategoryPrefs.value = prefs
+            }
+        }
+    }
+
+    fun addCustomCategory(name: String, onAdded: (String) -> Unit = {}) {
+        val clean = name.trim().replace(Regex("""\s+"""), " ").replace("[", "").replace("]", "").take(32)
+        if (clean.length < 2) {
+            _toastMessage.value = "Enter a category name (at least 2 characters)"
+            return
+        }
+        val store = categoryStoreRef ?: return
+        viewModelScope.launch {
+            val added = store.addCustomCategory(currentUserId, clean)
+            if (added) {
+                _toastMessage.value = "Added category: $clean"
+                onAdded(clean)
+            } else {
+                _toastMessage.value = "Category '$clean' already exists"
+                onAdded(clean)
+            }
+        }
+    }
+
+    fun removeCustomCategory(name: String) {
+        val store = categoryStoreRef ?: return
+        viewModelScope.launch {
+            store.removeCustomCategory(currentUserId, name)
+            _toastMessage.value = "Removed category: $name"
+        }
+    }
+
+    fun deleteImportedEntriesForMonth(monthKey: String, monthLabel: String) {
+        val entries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        val toDelete = entries.filter { it.isImported && it.entryMonthKey == monthKey }
+        if (toDelete.isEmpty()) {
+            _toastMessage.value = "No imported entries found for $monthLabel"
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteEntriesBatch(currentUserId, toDelete.map { it.id })
+                .onSuccess { count ->
+                    _toastMessage.value = "Deleted $count imported entries from $monthLabel. Ready to re-upload!"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Failed to delete imported entries"
+                }
+        }
+    }
+
     fun analyzeStatementUri(context: android.content.Context, uri: android.net.Uri) {
+        attachCategoryStore(context)
         val appContext = context.applicationContext
         val existingEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        val learnedMappings = _customCategoryPrefs.value.learnedMerchantMappings
         _statementImportState.value = _statementImportState.value.copy(
             isAnalyzing = true,
             errorText = null,
-            statusText = "Reading statement & categorizing expenses..."
+            statusText = "Reading statement & applying smart categories..."
         )
         viewModelScope.launch {
             try {
                 val result = kotlinx.coroutines.withTimeout(45_000L) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.example.domain.StatementExpenseParser.parseFromUri(appContext, uri, existingEntries)
+                        com.example.domain.StatementExpenseParser.parseFromUri(
+                            appContext,
+                            uri,
+                            existingEntries,
+                            learnedMappings
+                        )
                     }
                 }
                 result
@@ -1384,8 +1451,10 @@ class ContraPayViewModel(
     }
 
     fun analyzeStatementScreenshotUri(context: android.content.Context, uri: android.net.Uri) {
+        attachCategoryStore(context)
         val appContext = context.applicationContext
         val existingEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        val learnedMappings = _customCategoryPrefs.value.learnedMerchantMappings
         _statementImportState.value = _statementImportState.value.copy(
             isAnalyzing = true,
             errorText = null,
@@ -1395,7 +1464,12 @@ class ContraPayViewModel(
             try {
                 val result = kotlinx.coroutines.withTimeout(25_000L) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.example.domain.StatementExpenseParser.parseScreenshotImageUri(appContext, uri, existingEntries)
+                        com.example.domain.StatementExpenseParser.parseScreenshotImageUri(
+                            appContext,
+                            uri,
+                            existingEntries,
+                            learnedMappings
+                        )
                     }
                 }
                 result
@@ -1426,16 +1500,22 @@ class ContraPayViewModel(
 
     fun analyzeStatementText(rawText: String, sourceLabel: String = "Pasted GPay / Bank Statement") {
         val existingEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        val learnedMappings = _customCategoryPrefs.value.learnedMerchantMappings
         _statementImportState.value = _statementImportState.value.copy(
             isAnalyzing = true,
             errorText = null,
-            statusText = "Parsing & categorizing transactions..."
+            statusText = "Parsing & smart-categorizing transactions..."
         )
         viewModelScope.launch {
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 runCatching {
                     val parsed = com.example.domain.StatementExpenseParser.parseTextContent(rawText, sourceLabel)
-                    com.example.domain.StatementExpenseParser.markDuplicatesAgainstLedger(parsed, existingEntries)
+                    val smart = com.example.domain.StatementExpenseParser.applySmartCategoriesFromHistory(
+                        parsed,
+                        existingEntries,
+                        learnedMappings
+                    )
+                    com.example.domain.StatementExpenseParser.markDuplicatesAgainstLedger(smart, existingEntries)
                 }
             }
             result
@@ -1464,29 +1544,74 @@ class ContraPayViewModel(
         )
     }
 
-    fun setAllStatementItemsSelected(selected: Boolean, filterCategory: LedgerCategory? = null) {
+    fun setAllStatementItemsSelected(
+        selected: Boolean,
+        filterCategory: LedgerCategory? = null,
+        filterCategoryLabel: String? = null
+    ) {
         val current = _statementImportState.value.summary ?: return
         val updated = current.transactions.map { tx ->
-            if (filterCategory == null || tx.category == filterCategory) tx.copy(selected = selected) else tx
+            val matches = when {
+                !filterCategoryLabel.isNullOrBlank() ->
+                    tx.effectiveCategoryLabel.equals(filterCategoryLabel, ignoreCase = true)
+                filterCategory != null ->
+                    tx.category == filterCategory
+                else -> true
+            }
+            if (matches) tx.copy(selected = selected) else tx
         }
         _statementImportState.value = _statementImportState.value.copy(
             summary = current.copy(transactions = updated)
         )
     }
 
-    fun updateStatementItemCategory(txId: String, category: LedgerCategory) {
+    fun updateStatementItemCategory(
+        txId: String,
+        category: LedgerCategory,
+        customCategoryName: String? = null,
+        applyToSimilar: Boolean = true
+    ) {
         val current = _statementImportState.value.summary ?: return
+        val target = current.transactions.firstOrNull { it.id == txId } ?: return
+        val normKey = com.example.data.StatementCategoryStore.normalizeMerchantKey(target.title)
+        val displayLabel = customCategoryName?.trim()?.takeIf { it.isNotEmpty() } ?: category.displayName
+
+        var updatedCount = 0
         val updated = current.transactions.map { tx ->
-            if (tx.id == txId) {
+            val sameTx = tx.id == txId
+            val sameMerchant = applyToSimilar &&
+                tx.entryType == target.entryType &&
+                normKey.length >= 3 &&
+                com.example.data.StatementCategoryStore.normalizeMerchantKey(tx.title) == normKey
+            if (sameTx || sameMerchant) {
+                updatedCount++
                 tx.copy(
                     category = category,
-                    categoryReason = "Recategorized by you: ${category.displayName}"
+                    customCategoryName = customCategoryName?.trim()?.takeIf { it.isNotEmpty() }?.take(32),
+                    categoryReason = if (sameTx) "Set by you: $displayLabel" else "Smart-updated (same merchant)",
+                    learnedFromPast = !sameTx
                 )
-            } else tx
+            } else {
+                tx
+            }
         }
         _statementImportState.value = _statementImportState.value.copy(
             summary = current.copy(transactions = updated)
         )
+
+        // Remember merchant -> category mapping for future monthly imports!
+        val store = categoryStoreRef
+        if (store != null) {
+            viewModelScope.launch {
+                store.saveMerchantMapping(currentUserId, target.title, category, customCategoryName)
+                target.payeeUpiId?.takeIf { it.isNotBlank() }?.let { upi ->
+                    store.saveMerchantMapping(currentUserId, upi, category, customCategoryName)
+                }
+            }
+        }
+        if (updatedCount > 1) {
+            _toastMessage.value = "Updated $updatedCount matching '${target.title}' entries to $displayLabel (remembered for future imports)"
+        }
     }
 
     fun setStatementImportError(message: String) {

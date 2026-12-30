@@ -915,7 +915,19 @@ class ContraPayRepository(
                 chunk.forEach { item ->
                     val ref = col.document()
                     val safeTitle = item.title.trim().take(100).ifEmpty { "Statement Expense" }
-                    val safeNote = item.rawDetails.trim().takeIf { it.isNotEmpty() }?.take(240)
+                    val sourceTag = when (item.source) {
+                        com.example.domain.StatementSource.GPAY_HISTORY -> "Imported from GPay"
+                        com.example.domain.StatementSource.BANK_PDF -> "Imported from Bank Statement"
+                        com.example.domain.StatementSource.BANK_CSV_EXCEL -> "Imported from Bank Statement"
+                        com.example.domain.StatementSource.SCREENSHOT_OCR -> "Imported from Screenshot"
+                        com.example.domain.StatementSource.BANK_SMS_TEXT -> "Imported from Bank SMS"
+                    }
+                    val safeNote = StatementEntryMeta.formatTaggedNote(
+                        importSourceLabel = sourceTag,
+                        customCategoryName = item.customCategoryName,
+                        bodyNote = item.rawDetails,
+                        maxLen = 240
+                    )
                     val safeDateMillis = item.dateMillis.coerceAtLeast(1L)
 
                     batch.set(
@@ -945,6 +957,34 @@ class ContraPayRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteEntriesBatch(
+        userId: String,
+        entryIds: List<String>
+    ): Result<Int> {
+        val path = "users/$userId/entries"
+        return try {
+            val uid = requireUserId(userId)
+            val validIds = entryIds.filter { it.isNotBlank() }.distinct()
+            require(validIds.isNotEmpty()) { "No entries found to delete" }
+            val col = userDoc(uid).collection("entries")
+            var deletedCount = 0
+            validIds.chunked(180).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(col.document(id))
+                    deletedCount++
+                }
+                batch.commit().await()
+            }
+            Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

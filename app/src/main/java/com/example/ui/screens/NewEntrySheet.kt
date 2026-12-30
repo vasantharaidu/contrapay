@@ -30,6 +30,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -91,6 +93,7 @@ import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
 import com.example.data.ReceiptAttachmentStore
 import com.example.data.SettlementStatus
+import com.example.data.StatementEntryMeta
 import com.example.domain.ContraPaiseEngine
 import com.example.domain.ExpenseItemNormalizer
 import com.example.domain.ScannedExpenseDraft
@@ -114,6 +117,8 @@ fun NewEntrySheet(
     preselectedBudget: MonthlyBudget? = null,
     prefilledDraft: ScannedExpenseDraft? = null,
     defaultSelfName: String = "Self",
+    customCategories: List<String> = emptyList(),
+    onAddCustomCategory: ((String) -> Unit)? = null,
     onOpenScanner: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -139,7 +144,10 @@ fun NewEntrySheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tokens = LocalContraSurfaceTokens.current
     val language = LocalContraThemeConfig.current.language
-    val isLockedSettled = existingEntry?.settlementStatusEnum == SettlementStatus.SETTLED
+    // Only lock settled Contra/IOU entries; imported GPay/Bank statement entries and cashbook entries stay editable & deletable
+    val isLockedSettled = existingEntry?.settlementStatusEnum == SettlementStatus.SETTLED &&
+        !existingEntry.isImported &&
+        existingEntry.contactId != null
 
     var amountText by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(
@@ -173,6 +181,11 @@ fun NewEntrySheet(
                 ?: if (preselectedContact != null) LedgerCategory.CONTRA_IOU else LedgerCategory.GROCERIES
         )
     }
+    var customCategoryName by remember(existingEntry?.id) {
+        mutableStateOf(existingEntry?.customCategoryName)
+    }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var newCategoryDraft by remember { mutableStateOf("") }
     var selectedBudget by remember(existingEntry?.id, preselectedBudget?.id, activeBudgets) {
         mutableStateOf(
             activeBudgets.firstOrNull { it.id == existingEntry?.budgetId } ?: preselectedBudget
@@ -207,7 +220,7 @@ fun NewEntrySheet(
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var showFullReceiptDialog by remember { mutableStateOf(false) }
     var note by remember(existingEntry?.id, prefilledDraft) {
-        mutableStateOf(existingEntry?.note ?: prefilledDraft?.note ?: "")
+        mutableStateOf(existingEntry?.cleanUserNote ?: prefilledDraft?.note ?: "")
     }
     var entryDateMillis by remember(existingEntry?.id, prefilledDraft, preselectedBudget?.id) {
         val defaultMillis = when {
@@ -373,6 +386,35 @@ fun NewEntrySheet(
                     Text(
                         if (prefilledDraft != null) "Re-scan UPI QR or Bill Receipt" else "Scan UPI QR or Bill to Auto-Fill & Attach"
                     )
+                }
+            }
+
+            if (existingEntry?.importSourceLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("entry_import_source_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.AccountBalance,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${existingEntry.importSourceLabel} • Editable & deletable",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
 
@@ -554,15 +596,58 @@ fun NewEntrySheet(
                 }
             }
 
-            // Categories (now includes Online Purchase)
+            // Categories (built-in + custom + add option)
             Text("Category", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val allCustomCategories = remember(customCategories, customCategoryName) {
+                buildList {
+                    addAll(customCategories)
+                    val cur = customCategoryName?.trim()
+                    if (!cur.isNullOrEmpty() && none { it.equals(cur, ignoreCase = true) }) {
+                        add(cur)
+                    }
+                }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(LedgerCategory.entries) { cat ->
                     FilterChip(
-                        selected = category == cat,
-                        onClick = { if (!isLockedSettled) category = cat },
+                        selected = customCategoryName == null && category == cat,
+                        onClick = {
+                            if (!isLockedSettled) {
+                                category = cat
+                                customCategoryName = null
+                            }
+                        },
                         label = { Text(cat.displayName) }
                     )
+                }
+                items(allCustomCategories, key = { "custom_$it" }) { customName ->
+                    FilterChip(
+                        selected = customCategoryName.equals(customName, ignoreCase = true),
+                        onClick = {
+                            if (!isLockedSettled) {
+                                category = LedgerCategory.OTHER
+                                customCategoryName = customName
+                            }
+                        },
+                        label = { Text(customName) },
+                        modifier = Modifier.testTag("entry_custom_cat_$customName")
+                    )
+                }
+                if (!isLockedSettled && onAddCustomCategory != null) {
+                    item(key = "add_custom_category_chip") {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                newCategoryDraft = ""
+                                showAddCategoryDialog = true
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Add Category") },
+                            modifier = Modifier.testTag("entry_add_custom_category_chip")
+                        )
+                    }
                 }
             }
 
@@ -875,7 +960,11 @@ fun NewEntrySheet(
                                         selectedContact,
                                         if (selectedContact != null) contraDirection else ContraDirection.NONE,
                                         status,
-                                        note.trim().takeIf { it.isNotEmpty() },
+                                        StatementEntryMeta.formatTaggedNote(
+                                            importSourceLabel = existingEntry?.importSourceLabel,
+                                            customCategoryName = customCategoryName,
+                                            bodyNote = note
+                                        ),
                                         entryDateMillis,
                                         if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.id else null,
                                         if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null,
@@ -1048,5 +1137,45 @@ fun NewEntrySheet(
                 }
             }
         }
+    }
+
+    if (showAddCategoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddCategoryDialog = false },
+            title = { Text("Add Custom Category") },
+            text = {
+                OutlinedTextField(
+                    value = newCategoryDraft,
+                    onValueChange = { newCategoryDraft = it.take(32) },
+                    label = { Text("Category Name") },
+                    placeholder = { Text("e.g. Medical, Kids School, Pet Care") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("entry_new_category_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = newCategoryDraft.trim().replace(Regex("""\s+"""), " ")
+                            .replace("[", "").replace("]", "").take(32)
+                        if (cleaned.length >= 2) {
+                            onAddCustomCategory?.invoke(cleaned)
+                            category = LedgerCategory.OTHER
+                            customCategoryName = cleaned
+                            showAddCategoryDialog = false
+                        }
+                    },
+                    enabled = newCategoryDraft.trim().length >= 2,
+                    modifier = Modifier.testTag("entry_confirm_new_category_btn")
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }

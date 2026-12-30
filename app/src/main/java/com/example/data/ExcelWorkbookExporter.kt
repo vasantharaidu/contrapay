@@ -139,7 +139,7 @@ object ExcelWorkbookExporter {
             val alt = idx % 2 == 1
             summaryRows += XRow(
                 listOf(
-                    XCell.Text(slice.category.displayName, if (alt) ST_DATA_ALT else ST_DATA),
+                    XCell.Text(slice.displayName, if (alt) ST_DATA_ALT else ST_DATA),
                     XCell.WholeNumber(slice.count.toLong(), if (alt) ST_DATA_ALT else ST_DATA),
                     XCell.PercentInt(slice.sharePercent, ST_PCT),
                     XCell.Paise(slice.totalPaise, if (alt) ST_INR_ALT else ST_INR)
@@ -189,7 +189,7 @@ object ExcelWorkbookExporter {
                 listOf(
                     XCell.Text(tx.dateLabel, textStyle),
                     XCell.Text(tx.title, textStyle),
-                    XCell.Text(tx.category.displayName, textStyle),
+                    XCell.Text(tx.effectiveCategoryLabel, textStyle),
                     XCell.Text(if (tx.entryType == EntryType.CREDIT_VARAVU) "Credit" else "Expense", textStyle),
                     XCell.Text(tx.paymentChannel ?: tx.source.label, textStyle),
                     XCell.Text(tx.rawDetails, textStyle),

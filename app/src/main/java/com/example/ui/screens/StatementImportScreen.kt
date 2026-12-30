@@ -29,9 +29,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileUpload
@@ -42,7 +46,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -83,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AccountWallet
 import com.example.data.EntryType
 import com.example.data.LedgerCategory
+import com.example.data.LedgerEntry
 import com.example.data.StatementExporter
 import com.example.domain.CategorySpendBreakdown
 import com.example.domain.ContraPaiseEngine
@@ -92,8 +99,12 @@ import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.SemanticStatusPill
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.formatShortDate
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.viewmodel.StatementImportUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class TxTypeFilter(val label: String) {
     ALL("All"),
@@ -106,12 +117,17 @@ private enum class TxTypeFilter(val label: String) {
 fun StatementImportScreen(
     state: StatementImportUiState,
     wallets: List<AccountWallet>,
+    existingEntries: List<LedgerEntry> = emptyList(),
+    customCategories: List<String> = emptyList(),
     onRequestPickFile: () -> Unit,
     onRequestPickScreenshot: () -> Unit,
     onAnalyzeText: (rawText: String, sourceLabel: String) -> Unit,
     onToggleSelectItem: (String) -> Unit,
-    onSelectAll: (Boolean, LedgerCategory?) -> Unit,
-    onUpdateItemCategory: (String, LedgerCategory) -> Unit,
+    onSelectAll: (Boolean, LedgerCategory?, String?) -> Unit,
+    onUpdateItemCategory: (String, LedgerCategory, String?) -> Unit,
+    onAddCustomCategory: (String, (String) -> Unit) -> Unit = { _, _ -> },
+    onDeleteImportedMonth: (monthKey: String, monthLabel: String) -> Unit = { _, _ -> },
+    onEditImportedEntry: (LedgerEntry) -> Unit = {},
     onImportSelected: (AccountWallet) -> Unit,
     onClearAnalysis: () -> Unit,
     onShowMessage: (String) -> Unit = {},
@@ -125,12 +141,48 @@ fun StatementImportScreen(
     var pastedText by rememberSaveable { mutableStateOf("") }
     var selectedMonthKey by remember { mutableStateOf("ALL") }
     var selectedCategoryFilter by remember { mutableStateOf<LedgerCategory?>(null) }
+    var selectedCategoryFilterLabel by remember { mutableStateOf<String?>(null) }
     var selectedTypeFilter by remember { mutableStateOf(TxTypeFilter.ALL) }
     var selectedWalletId by rememberSaveable(wallets) {
         mutableStateOf(wallets.firstOrNull()?.id.orEmpty())
     }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var addCategoryTargetTxId by remember { mutableStateOf<String?>(null) }
+    var newCategoryDraft by remember { mutableStateOf("") }
+    var pendingDeleteMonth by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var expandedImportedMonthKey by remember { mutableStateOf<String?>(null) }
+
     val chosenWallet = remember(wallets, selectedWalletId) {
         wallets.firstOrNull { it.id == selectedWalletId } ?: wallets.firstOrNull()
+    }
+
+    val importedMonthGroups = remember(existingEntries) {
+        val monthParseFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+        val monthDisplayFmt = SimpleDateFormat("MMM yyyy", Locale("en", "IN"))
+        existingEntries
+            .filter { it.isImported }
+            .groupBy { it.entryMonthKey }
+            .entries
+            .sortedByDescending { it.key }
+            .map { (mKey, list) ->
+                val label = runCatching {
+                    monthParseFmt.parse(mKey)?.let { monthDisplayFmt.format(it) }
+                }.getOrNull() ?: mKey
+                val sources = list.mapNotNull { it.importSourceLabel?.removePrefix("Imported from ") }
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { "Statement" }
+                val expensePaise = list.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
+                val creditPaise = list.filter { it.entryTypeEnum == EntryType.CREDIT_VARAVU }.sumOf { it.amountPaise }
+                ImportedMonthSummary(
+                    monthKey = mKey,
+                    monthLabel = label,
+                    sourcesLabel = "Imported from $sources",
+                    entries = list.sortedByDescending { it.entryDateMillis },
+                    expensePaise = expensePaise,
+                    creditPaise = creditPaise
+                )
+            }
     }
 
     val summary = state.summary
@@ -150,9 +202,10 @@ fun StatementImportScreen(
         if (selectedMonthKey == "ALL") "All Months"
         else availableMonths.firstOrNull { it.first == selectedMonthKey }?.second ?: selectedMonthKey
     }
-    val filteredTransactions = remember(monthScopedTransactions, selectedCategoryFilter, selectedTypeFilter) {
+    val filteredTransactions = remember(monthScopedTransactions, selectedCategoryFilterLabel, selectedTypeFilter) {
         monthScopedTransactions.filter { tx ->
-            val catOk = selectedCategoryFilter == null || tx.category == selectedCategoryFilter
+            val catOk = selectedCategoryFilterLabel == null ||
+                tx.effectiveCategoryLabel.equals(selectedCategoryFilterLabel, ignoreCase = true)
             val typeOk = when (selectedTypeFilter) {
                 TxTypeFilter.ALL -> true
                 TxTypeFilter.EXPENSES -> tx.entryType == EntryType.DEBIT_SELAVU
@@ -197,6 +250,7 @@ fun StatementImportScreen(
                         IconButton(
                             onClick = {
                                 selectedCategoryFilter = null
+                                selectedCategoryFilterLabel = null
                                 selectedTypeFilter = TxTypeFilter.ALL
                                 onClearAnalysis()
                             },
@@ -366,6 +420,7 @@ fun StatementImportScreen(
                                 onClick = {
                                     if (pastedText.isNotBlank()) {
                                         selectedCategoryFilter = null
+                                        selectedCategoryFilterLabel = null
                                         selectedTypeFilter = TxTypeFilter.ALL
                                         onAnalyzeText(pastedText, "Pasted GPay / Bank Text")
                                     }
@@ -614,33 +669,49 @@ fun StatementImportScreen(
                                     Text(
                                         text = "Category-Wise ($monthPeriodLabel)",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    if (selectedCategoryFilter != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         TextButton(
-                                            onClick = { selectedCategoryFilter = null },
-                                            modifier = Modifier.testTag("statement_clear_cat_filter")
+                                            onClick = {
+                                                addCategoryTargetTxId = null
+                                                newCategoryDraft = ""
+                                                showAddCategoryDialog = true
+                                            },
+                                            modifier = Modifier.testTag("statement_add_category_btn")
                                         ) {
-                                            Text("Show All")
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Category")
                                         }
-                                    } else {
-                                        Text(
-                                            text = "Tap category to filter",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        if (selectedCategoryFilterLabel != null) {
+                                            TextButton(
+                                                onClick = {
+                                                    selectedCategoryFilter = null
+                                                    selectedCategoryFilterLabel = null
+                                                },
+                                                modifier = Modifier.testTag("statement_clear_cat_filter")
+                                            ) {
+                                                Text("Show All")
+                                            }
+                                        }
                                     }
                                 }
 
                                 monthCategoryBreakdown.forEach { slice ->
+                                    val isSelected = selectedCategoryFilterLabel != null &&
+                                        selectedCategoryFilterLabel.equals(slice.displayName, ignoreCase = true)
                                     CategoryBreakdownRow(
                                         slice = slice,
-                                        isSelected = selectedCategoryFilter == slice.category,
+                                        isSelected = isSelected,
                                         onClick = {
-                                            selectedCategoryFilter = if (selectedCategoryFilter == slice.category) {
-                                                null
+                                            if (isSelected) {
+                                                selectedCategoryFilter = null
+                                                selectedCategoryFilterLabel = null
                                             } else {
-                                                slice.category
+                                                selectedCategoryFilter = slice.category
+                                                selectedCategoryFilterLabel = slice.displayName
                                             }
                                             selectedTypeFilter = TxTypeFilter.EXPENSES
                                         }
@@ -740,6 +811,7 @@ fun StatementImportScreen(
                                             selectedTypeFilter = typeFilter
                                             if (typeFilter == TxTypeFilter.CREDITS) {
                                                 selectedCategoryFilter = null
+                                                selectedCategoryFilterLabel = null
                                             }
                                         },
                                         label = { Text(typeFilter.label) },
@@ -760,13 +832,13 @@ fun StatementImportScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(
-                                        onClick = { onSelectAll(true, selectedCategoryFilter) },
+                                        onClick = { onSelectAll(true, selectedCategoryFilter, selectedCategoryFilterLabel) },
                                         modifier = Modifier.testTag("statement_select_all_btn")
                                     ) {
                                         Text("Select All")
                                     }
                                     TextButton(
-                                        onClick = { onSelectAll(false, selectedCategoryFilter) },
+                                        onClick = { onSelectAll(false, selectedCategoryFilter, selectedCategoryFilterLabel) },
                                         modifier = Modifier.testTag("statement_unselect_all_btn")
                                     ) {
                                         Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -786,8 +858,14 @@ fun StatementImportScreen(
                 ) { tx ->
                     StatementTransactionDetailCard(
                         tx = tx,
+                        customCategories = customCategories,
                         onToggleSelect = { onToggleSelectItem(tx.id) },
-                        onChangeCategory = { cat -> onUpdateItemCategory(tx.id, cat) }
+                        onChangeCategory = { cat, customName -> onUpdateItemCategory(tx.id, cat, customName) },
+                        onRequestAddCategory = {
+                            addCategoryTargetTxId = tx.id
+                            newCategoryDraft = ""
+                            showAddCategoryDialog = true
+                        }
                     )
                 }
             } else if (!state.isAnalyzing) {
@@ -823,10 +901,306 @@ fun StatementImportScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "• Smart Category Summary: Groups spending into Dining, Groceries, Fuel, Utilities, Broadband, EMIs, and Online Shopping, with 1-tap category editing before saving.",
+                                text = "• Smart Category Summary: Groups spending using your past months' history & custom categories, with 1-tap editing before saving.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+            }
+
+            // 6. Previously Imported Months (Edit individual rows or delete an entire imported month to re-upload cleanly)
+            if (importedMonthGroups.isNotEmpty()) {
+                item(key = "previously_imported_months_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Imported Months (${importedMonthGroups.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Edit past imported entries or delete a month to re-upload (manual entries stay safe)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                items(importedMonthGroups, key = { "imp_month_${it.monthKey}" }) { group ->
+                    val isExpanded = expandedImportedMonthKey == group.monthKey
+                    ImportedMonthCard(
+                        group = group,
+                        isExpanded = isExpanded,
+                        onToggleExpand = {
+                            expandedImportedMonthKey = if (isExpanded) null else group.monthKey
+                        },
+                        onEditEntry = onEditImportedEntry,
+                        onDeleteMonth = {
+                            pendingDeleteMonth = group.monthKey to group.monthLabel
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddCategoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddCategoryDialog = false },
+            title = { Text("Add Custom Category") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Create a category like Medical, Kids School, Rent, or Pet Care. ContraPay will remember it for future months.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = newCategoryDraft,
+                        onValueChange = { newCategoryDraft = it.take(32) },
+                        label = { Text("Category Name") },
+                        placeholder = { Text("e.g. Medical, School Fees") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("statement_new_category_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = newCategoryDraft.trim().replace(Regex("""\s+"""), " ")
+                            .replace("[", "").replace("]", "").take(32)
+                        val targetId = addCategoryTargetTxId
+                        if (cleaned.length >= 2) {
+                            onAddCustomCategory(cleaned) { savedName ->
+                                if (targetId != null) {
+                                    onUpdateItemCategory(targetId, LedgerCategory.OTHER, savedName)
+                                }
+                            }
+                            showAddCategoryDialog = false
+                            addCategoryTargetTxId = null
+                        }
+                    },
+                    enabled = newCategoryDraft.trim().length >= 2,
+                    modifier = Modifier.testTag("statement_confirm_new_category_btn")
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showAddCategoryDialog = false
+                    addCategoryTargetTxId = null
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingDeleteMonth?.let { (mKey, mLabel) ->
+        val count = importedMonthGroups.firstOrNull { it.monthKey == mKey }?.entries?.size ?: 0
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMonth = null },
+            title = { Text("Delete $mLabel Imports?") },
+            text = {
+                Text(
+                    "This deletes $count imported transaction(s) from $mLabel (GPay / Bank Statement) so you can re-upload a complete statement cleanly. Your manually added entries will NOT be touched."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteImportedMonth(mKey, mLabel)
+                        if (expandedImportedMonthKey == mKey) expandedImportedMonthKey = null
+                        pendingDeleteMonth = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_imported_month_btn")
+                ) {
+                    Text("Delete $mLabel")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMonth = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private data class ImportedMonthSummary(
+    val monthKey: String,
+    val monthLabel: String,
+    val sourcesLabel: String,
+    val entries: List<LedgerEntry>,
+    val expensePaise: Long,
+    val creditPaise: Long
+)
+
+@Composable
+private fun ImportedMonthCard(
+    group: ImportedMonthSummary,
+    isExpanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onEditEntry: (LedgerEntry) -> Unit,
+    onDeleteMonth: () -> Unit
+) {
+    val tokens = LocalContraSurfaceTokens.current
+    ContraCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("imported_month_card_${group.monthKey}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.monthLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${group.entries.size} entries • ${group.sourcesLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = ContraPaiseEngine.formatInr(group.expensePaise),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = tokens.owedAccent
+                    )
+                    if (group.creditPaise > 0L) {
+                        Text(
+                            text = "+${ContraPaiseEngine.formatInr(group.creditPaise)} credits",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.receivableAccent
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onToggleExpand,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("view_imported_month_${group.monthKey}")
+                ) {
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isExpanded) "Hide Rows" else "View / Edit", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onDeleteMonth,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("delete_imported_month_${group.monthKey}")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete Month", maxLines = 1)
+                }
+            }
+
+            if (isExpanded) {
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    group.entries.forEach { entry ->
+                        val isCredit = entry.entryTypeEnum == EntryType.CREDIT_VARAVU
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onEditEntry(entry) }
+                                .testTag("edit_imported_entry_${entry.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(formatShortDate(entry.entryDateMillis))
+                                            append(" • ")
+                                            append(entry.effectiveCategoryLabel)
+                                            entry.importSourceLabel?.let { append(" • $it") }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = (if (isCredit) "+" else "-") + ContraPaiseEngine.formatInr(entry.amountPaise),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (isCredit) tokens.receivableAccent else tokens.owedAccent
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit imported entry",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -853,7 +1227,7 @@ private fun CategoryBreakdownRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .testTag("statement_cat_row_${slice.category.name}")
+            .testTag("statement_cat_row_${slice.displayName.lowercase().replace(' ', '_')}")
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -880,7 +1254,7 @@ private fun CategoryBreakdownRow(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = slice.category.displayName,
+                        text = slice.displayName,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -915,8 +1289,10 @@ private fun CategoryBreakdownRow(
 @Composable
 private fun StatementTransactionDetailCard(
     tx: ParsedStatementTransaction,
+    customCategories: List<String>,
     onToggleSelect: () -> Unit,
-    onChangeCategory: (LedgerCategory) -> Unit
+    onChangeCategory: (LedgerCategory, String?) -> Unit,
+    onRequestAddCategory: () -> Unit
 ) {
     val tokens = LocalContraSurfaceTokens.current
     var showCategoryMenu by remember { mutableStateOf(false) }
@@ -1048,7 +1424,7 @@ private fun StatementTransactionDetailCard(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = tx.category.displayName,
+                                text = tx.effectiveCategoryLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -1073,22 +1449,61 @@ private fun StatementTransactionDetailCard(
                                     Icon(categoryIcon(cat), contentDescription = null, modifier = Modifier.size(18.dp))
                                 },
                                 onClick = {
-                                    onChangeCategory(cat)
+                                    onChangeCategory(cat, null)
                                     showCategoryMenu = false
                                 }
                             )
                         }
+                        if (customCategories.isNotEmpty()) {
+                            HorizontalDivider()
+                            customCategories.forEach { customName ->
+                                DropdownMenuItem(
+                                    text = { Text(customName) },
+                                    leadingIcon = {
+                                        Icon(categoryIcon(LedgerCategory.OTHER), contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        onChangeCategory(LedgerCategory.OTHER, customName)
+                                        showCategoryMenu = false
+                                    }
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Add Category...", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showCategoryMenu = false
+                                onRequestAddCategory()
+                            }
+                        )
                     }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = tx.categoryReason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (tx.learnedFromPast) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Smart category match",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Text(
+                            text = tx.categoryReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (tx.learnedFromPast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (tx.isDuplicateCandidate) {
                         SemanticStatusPill(label = "Already in Ledger", tone = BadgeTone.AWAITING)
                     }

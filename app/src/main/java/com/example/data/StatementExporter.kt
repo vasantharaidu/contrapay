@@ -632,7 +632,7 @@ object StatementExporter {
 
             breakdown.forEach { slice ->
                 y = ensurePageSpace(y, 20f)
-                canvas.drawText(slice.category.displayName, 36f, y, bodyPaint)
+                canvas.drawText(slice.displayName, 36f, y, bodyPaint)
                 canvas.drawText(slice.count.toString(), 260f, y, bodyPaint)
                 canvas.drawText("${slice.sharePercent}%", 340f, y, bodyPaint)
                 canvas.drawText(ContraPaiseEngine.formatInr(slice.totalPaise), 450f, y, debitPaint)
@@ -656,7 +656,7 @@ object StatementExporter {
                 y = ensurePageSpace(y, 28f, drawDetailHeader = true)
                 canvas.drawText(tx.dateLabel.take(11), 36f, y, bodyPaint)
                 canvas.drawText(tx.title.take(36), 104f, y, boldPaint)
-                canvas.drawText(tx.category.displayName.take(18), 356f, y, bodyPaint)
+                canvas.drawText(tx.effectiveCategoryLabel.take(18), 356f, y, bodyPaint)
                 val isCr = tx.entryType == EntryType.CREDIT_VARAVU
                 canvas.drawText(
                     (if (isCr) "+" else "-") + ContraPaiseEngine.formatInr(tx.amountPaise),

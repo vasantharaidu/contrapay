@@ -37,8 +37,13 @@ data class ParsedStatementTransaction(
     val paymentChannel: String? = null,
     val source: StatementSource,
     val isDuplicateCandidate: Boolean = false,
-    val selected: Boolean = true
+    val selected: Boolean = true,
+    val customCategoryName: String? = null,
+    val learnedFromPast: Boolean = false
 ) {
+    val effectiveCategoryLabel: String
+        get() = customCategoryName?.takeIf { it.isNotBlank() } ?: category.displayName
+
     val monthKey: String
         get() = SimpleDateFormat("yyyy-MM", Locale.US).format(Date(dateMillis))
 
@@ -50,8 +55,12 @@ data class CategorySpendBreakdown(
     val category: LedgerCategory,
     val totalPaise: Long,
     val count: Int,
-    val sharePercent: Int
-)
+    val sharePercent: Int,
+    val customCategoryName: String? = null
+) {
+    val displayName: String
+        get() = customCategoryName?.takeIf { it.isNotBlank() } ?: category.displayName
+}
 
 data class StatementAnalysisSummary(
     val sourceLabel: String,
@@ -95,15 +104,17 @@ data class StatementAnalysisSummary(
             val debits = transactions.filter { it.entryType == EntryType.DEBIT_SELAVU }
             val total = debits.sumOf { it.amountPaise }.coerceAtLeast(1L)
             return debits
-                .groupBy { it.category }
-                .map { (cat, items) ->
+                .groupBy { it.effectiveCategoryLabel }
+                .map { (_, items) ->
+                    val first = items.first()
                     val sum = items.sumOf { it.amountPaise }
                     val pct = ((sum * 100L) / total).toInt().coerceIn(0, 100)
                     CategorySpendBreakdown(
-                        category = cat,
+                        category = first.category,
                         totalPaise = sum,
                         count = items.size,
-                        sharePercent = pct
+                        sharePercent = pct,
+                        customCategoryName = first.customCategoryName?.takeIf { it.isNotBlank() }
                     )
                 }
                 .sortedByDescending { it.totalPaise }
@@ -129,7 +140,8 @@ object StatementExpenseParser {
     suspend fun parseFromUri(
         context: Context,
         uri: Uri,
-        existingEntries: List<LedgerEntry> = emptyList()
+        existingEntries: List<LedgerEntry> = emptyList(),
+        learnedMappings: Map<String, com.example.data.LearnedCategoryRule> = emptyMap()
     ): Result<StatementAnalysisSummary> = runCatching {
         val fileName = StatementPdfAndFileReader.queryDisplayName(context, uri) ?: "Uploaded Statement"
         val rawBytes = StatementPdfAndFileReader.readBytesFromUri(context, uri)
@@ -143,7 +155,6 @@ object StatementExpenseParser {
             StatementPdfAndFileReader.isPdf(rawBytes) -> {
                 when (val pdfExtract = StatementPdfAndFileReader.extractTextFromPdfBytes(rawBytes)) {
                     PdfTextExtractionResult.PasswordProtected -> {
-                        // Still double-check via PdfRenderer in case /Encrypt marker wasn't enforced, or throw friendly error
                         val ocrText = StatementPdfAndFileReader.extractTextFromPdfUriWithOcr(context, uri).getOrThrow()
                         parseFreeformText(ocrText, StatementSource.BANK_PDF, fileName)
                     }
@@ -151,7 +162,6 @@ object StatementExpenseParser {
                         runCatching {
                             parseFreeformText(pdfExtract.text, StatementSource.BANK_PDF, fileName)
                         }.getOrElse {
-                            // Some PDFs use custom glyph tables; fall back to visual PdfRenderer + ML Kit OCR
                             val ocrText = StatementPdfAndFileReader.extractTextFromPdfUriWithOcr(context, uri).getOrThrow()
                             parseFreeformText(ocrText, StatementSource.BANK_PDF, fileName)
                         }
@@ -171,18 +181,99 @@ object StatementExpenseParser {
             }
         }
 
-        markDuplicatesAgainstLedger(summary, existingEntries)
+        val smartApplied = applySmartCategoriesFromHistory(summary, existingEntries, learnedMappings)
+        markDuplicatesAgainstLedger(smartApplied, existingEntries)
     }
 
     suspend fun parseScreenshotImageUri(
         context: Context,
         uri: Uri,
-        existingEntries: List<LedgerEntry> = emptyList()
+        existingEntries: List<LedgerEntry> = emptyList(),
+        learnedMappings: Map<String, com.example.data.LearnedCategoryRule> = emptyMap()
     ): Result<StatementAnalysisSummary> = runCatching {
         val fileName = StatementPdfAndFileReader.queryDisplayName(context, uri) ?: "Statement Screenshot"
         val ocrText = StatementPdfAndFileReader.extractTextFromImageUriWithOcr(context, uri).getOrThrow()
         val summary = parseFreeformText(ocrText, StatementSource.SCREENSHOT_OCR, fileName)
-        markDuplicatesAgainstLedger(summary, existingEntries)
+        val smartApplied = applySmartCategoriesFromHistory(summary, existingEntries, learnedMappings)
+        markDuplicatesAgainstLedger(smartApplied, existingEntries)
+    }
+
+    /**
+     * Learns merchant/UPI category choices from past ledger entries (e.g. last month's edits)
+     * and saved local preferences, falling back to built-in rules when no prior history exists.
+     */
+    fun applySmartCategoriesFromHistory(
+        summary: StatementAnalysisSummary,
+        existingEntries: List<LedgerEntry>,
+        learnedMappings: Map<String, com.example.data.LearnedCategoryRule> = emptyMap()
+    ): StatementAnalysisSummary {
+        if (summary.transactions.isEmpty() || (existingEntries.isEmpty() && learnedMappings.isEmpty())) {
+            return summary
+        }
+
+        val monthFmt = SimpleDateFormat("MMM yyyy", Locale.US)
+        val historyByTitle = HashMap<String, Pair<LedgerEntry, String>>()
+        val historyByUpi = HashMap<String, Pair<LedgerEntry, String>>()
+
+        existingEntries
+            .sortedByDescending { it.entryDateMillis }
+            .forEach { entry ->
+                if (entry.entryTypeEnum == EntryType.CONTRA_OFFSET) return@forEach
+                val mLabel = monthFmt.format(Date(entry.entryDateMillis))
+                val normTitle = com.example.data.StatementCategoryStore.normalizeMerchantKey(entry.title)
+                if (normTitle.length >= 3 && !historyByTitle.containsKey(normTitle)) {
+                    historyByTitle[normTitle] = entry to mLabel
+                }
+                val entryUpi = UPI_REGEX.find(entry.note.orEmpty())?.groupValues?.get(1)?.lowercase(Locale.US)
+                if (!entryUpi.isNullOrBlank() && !historyByUpi.containsKey(entryUpi)) {
+                    historyByUpi[entryUpi] = entry to mLabel
+                }
+            }
+
+        var learnedCount = 0
+        val updated = summary.transactions.map { tx ->
+            if (tx.entryType == EntryType.CONTRA_OFFSET) return@map tx
+
+            val normTitle = com.example.data.StatementCategoryStore.normalizeMerchantKey(tx.title)
+            val txUpi = tx.payeeUpiId?.lowercase(Locale.US)
+
+            val historyMatch = (txUpi?.let { historyByUpi[it] }) ?: historyByTitle[normTitle]
+            if (historyMatch != null && historyMatch.first.entryTypeEnum == tx.entryType) {
+                val (prevEntry, prevMonth) = historyMatch
+                val prevCustom = prevEntry.customCategoryName
+                val prevCat = prevEntry.categoryEnum
+                // Upgrade whenever prior history specifies a custom category or differs from default/OTHER
+                if (prevCustom != null || prevCat != LedgerCategory.OTHER || tx.category == LedgerCategory.OTHER) {
+                    learnedCount++
+                    return@map tx.copy(
+                        category = prevCat,
+                        customCategoryName = prevCustom,
+                        categoryReason = "Smart match from $prevMonth",
+                        learnedFromPast = true
+                    )
+                }
+            }
+
+            val savedRule = (txUpi?.let { learnedMappings[it] }) ?: learnedMappings[normTitle]
+            if (savedRule != null) {
+                learnedCount++
+                return@map tx.copy(
+                    category = savedRule.baseCategory,
+                    customCategoryName = savedRule.customCategoryName,
+                    categoryReason = "Remembered from your last edit",
+                    learnedFromPast = true
+                )
+            }
+
+            tx
+        }
+
+        val hints = if (learnedCount > 0) {
+            summary.parseHints + "Auto-matched $learnedCount transaction(s) from your past category history."
+        } else {
+            summary.parseHints
+        }
+        return summary.copy(transactions = updated, parseHints = hints)
     }
 
     fun parseRawBytes(rawBytes: ByteArray, sourceLabel: String = "Uploaded Statement"): StatementAnalysisSummary {

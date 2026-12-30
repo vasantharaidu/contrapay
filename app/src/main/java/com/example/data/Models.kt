@@ -351,6 +351,59 @@ data class ContraContact(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+object StatementEntryMeta {
+    private val IMPORT_TAG_REGEX = Regex("""^\[(Imported from [^\]]+)\]\s*""")
+    private val CATEGORY_TAG_REGEX = Regex("""\[Category:\s*([^\]]+)\]\s*""")
+    private val ANY_IMPORT_TAG_REGEX = Regex("""\[(Imported from [^\]]+)\]\s*""")
+
+    fun sourceTagFor(sourceName: String): String {
+        val clean = sourceName.trim().removePrefix("Imported from ").ifEmpty { "Statement" }
+        return "Imported from $clean"
+    }
+
+    fun formatTaggedNote(
+        importSourceLabel: String?,
+        customCategoryName: String?,
+        bodyNote: String?,
+        maxLen: Int = 240
+    ): String? {
+        val cleanBody = stripMetaTags(bodyNote)
+        val prefix = buildString {
+            if (!importSourceLabel.isNullOrBlank()) {
+                val tag = sourceTagFor(importSourceLabel)
+                append("[$tag] ")
+            }
+            if (!customCategoryName.isNullOrBlank()) {
+                val safeCat = customCategoryName.trim().replace("[", "").replace("]", "").take(32)
+                if (safeCat.isNotEmpty()) append("[Category: $safeCat] ")
+            }
+        }
+        val availableBody = (maxLen - prefix.length).coerceAtLeast(0)
+        val trimmedBody = if (cleanBody.length > availableBody) cleanBody.take(availableBody).trimEnd() else cleanBody
+        return (prefix + trimmedBody).trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun extractImportSource(note: String?): String? {
+        if (note.isNullOrBlank()) return null
+        return IMPORT_TAG_REGEX.find(note.trim())?.groupValues?.get(1)?.trim()
+            ?: ANY_IMPORT_TAG_REGEX.find(note)?.groupValues?.get(1)?.trim()
+    }
+
+    fun extractCustomCategory(note: String?): String? {
+        if (note.isNullOrBlank()) return null
+        return CATEGORY_TAG_REGEX.find(note)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun stripMetaTags(note: String?): String {
+        if (note.isNullOrBlank()) return ""
+        return note
+            .replace(ANY_IMPORT_TAG_REGEX, "")
+            .replace(CATEGORY_TAG_REGEX, "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class LedgerEntry(
@@ -379,6 +432,14 @@ data class LedgerEntry(
     val categoryEnum: LedgerCategory get() = LedgerCategory.fromRaw(category)
     val contraDirectionEnum: ContraDirection get() = ContraDirection.fromRaw(contraDirection)
     val settlementStatusEnum: SettlementStatus get() = SettlementStatus.fromRaw(settlementStatus)
+
+    val importSourceLabel: String? get() = StatementEntryMeta.extractImportSource(note)
+    val isImported: Boolean get() = importSourceLabel != null
+    val customCategoryName: String? get() = StatementEntryMeta.extractCustomCategory(note)
+    val effectiveCategoryLabel: String get() = customCategoryName ?: categoryEnum.displayName
+    val cleanUserNote: String get() = StatementEntryMeta.stripMetaTags(note)
+    val entryMonthKey: String
+        get() = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date(entryDateMillis))
 }
 
 @Keep

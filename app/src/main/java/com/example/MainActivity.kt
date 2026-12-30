@@ -678,6 +678,11 @@ private fun AuthenticatedContraPayShell(
         }
     }
 
+    LaunchedEffect(currentUserId) {
+        viewModel.attachCategoryStore(context)
+    }
+    val categoryPrefs by viewModel.customCategoryPrefs.collectAsStateWithLifecycle()
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
@@ -950,6 +955,8 @@ private fun AuthenticatedContraPayShell(
                     StatementImportScreen(
                         state = statementImportState,
                         wallets = wallets,
+                        existingEntries = data?.entries.orEmpty(),
+                        customCategories = categoryPrefs.customCategories,
                         onRequestPickFile = onRequestPickStatementFile,
                         onRequestPickScreenshot = onRequestPickStatementScreenshot,
                         onAnalyzeText = { rawText, label ->
@@ -958,11 +965,24 @@ private fun AuthenticatedContraPayShell(
                         onToggleSelectItem = { txId ->
                             viewModel.toggleStatementItemSelected(txId)
                         },
-                        onSelectAll = { selected, filterCat ->
-                            viewModel.setAllStatementItemsSelected(selected, filterCat)
+                        onSelectAll = { selected, filterCat, filterLabel ->
+                            viewModel.setAllStatementItemsSelected(selected, filterCat, filterLabel)
                         },
-                        onUpdateItemCategory = { txId, cat ->
-                            viewModel.updateStatementItemCategory(txId, cat)
+                        onUpdateItemCategory = { txId, cat, customName ->
+                            viewModel.updateStatementItemCategory(txId, cat, customName)
+                        },
+                        onAddCustomCategory = { name, onAdded ->
+                            viewModel.addCustomCategory(name, onAdded)
+                        },
+                        onDeleteImportedMonth = { monthKey, monthLabel ->
+                            viewModel.deleteImportedEntriesForMonth(monthKey, monthLabel)
+                        },
+                        onEditImportedEntry = { entry ->
+                            editingEntry = entry
+                            preselectedContact = null
+                            preselectedBudget = null
+                            scannedDraft = null
+                            showNewEntrySheet = true
                         },
                         onImportSelected = { wallet ->
                             viewModel.importAnalyzedTransactions(wallet) {
@@ -1070,6 +1090,60 @@ private fun AuthenticatedContraPayShell(
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
             )
+            // Allow editing/deleting imported past-month entries right from Statement Analyzer
+            val subData = (dashboardUiState as? UiState.Success)?.data
+            if (activeSubScreen == ProfileSubScreen.STATEMENT_ANALYZER && showNewEntrySheet && subData != null) {
+                NewEntrySheet(
+                    existingEntry = editingEntry,
+                    preselectedContact = preselectedContact,
+                    wallets = subData.wallets.map { it.wallet },
+                    contacts = subData.contacts,
+                    activeBudgets = subData.budgets.map { it.budget },
+                    preselectedBudget = preselectedBudget,
+                    prefilledDraft = scannedDraft,
+                    defaultSelfName = subData.profile?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+                    customCategories = categoryPrefs.customCategories,
+                    onAddCustomCategory = { viewModel.addCustomCategory(it) },
+                    onDismiss = {
+                        showNewEntrySheet = false
+                        editingEntry = null
+                        preselectedContact = null
+                        preselectedBudget = null
+                        scannedDraft = null
+                    },
+                    onSave = { id, title, type, paise, cat, wallet, contact, dir, status, note, dateMillis, budgetId, budgetTitle, spentByName, receiptPath ->
+                        viewModel.saveEntry(
+                            existingEntryId = id,
+                            title = title,
+                            entryType = type,
+                            amountPaise = paise,
+                            category = cat,
+                            wallet = wallet,
+                            contact = contact,
+                            contraDirection = dir,
+                            settlementStatus = status,
+                            note = note,
+                            entryDateMillis = dateMillis,
+                            budgetId = budgetId,
+                            budgetTitle = budgetTitle,
+                            spentByName = spentByName,
+                            receiptPath = receiptPath
+                        )
+                        showNewEntrySheet = false
+                        editingEntry = null
+                        preselectedContact = null
+                        preselectedBudget = null
+                        scannedDraft = null
+                    },
+                    onDelete = { entryId ->
+                        viewModel.deleteEntry(entryId)
+                        showNewEntrySheet = false
+                        editingEntry = null
+                        preselectedBudget = null
+                        scannedDraft = null
+                    }
+                )
+            }
         }
         return
     }
@@ -1560,6 +1634,8 @@ private fun AuthenticatedContraPayShell(
             preselectedBudget = preselectedBudget,
             prefilledDraft = scannedDraft,
             defaultSelfName = currentData.profile?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+            customCategories = categoryPrefs.customCategories,
+            onAddCustomCategory = { viewModel.addCustomCategory(it) },
             onOpenScanner = {
                 showNewEntrySheet = false
                 showScannerScreen = true

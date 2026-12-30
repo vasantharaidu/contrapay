@@ -97,6 +97,7 @@ private data class PeriodTrendBucket(
 
 private data class CategorySlice(
     val category: LedgerCategory,
+    val displayLabel: String,
     val amountPaise: Long,
     val entryCount: Int,
     val sharePct: Float,
@@ -117,10 +118,39 @@ private enum class TrendGranularity(val label: String) {
     YEARLY("Yearly")
 }
 
-private enum class CategoryWindow(val label: String) {
+internal enum class CategoryWindow(val label: String) {
+    LAST_MONTH("Last Month"),
     THIS_MONTH("This Month"),
+    THIS_QUARTER("This Quarter"),
+    LAST_6_MONTHS("Last 6 Months"),
     THIS_YEAR("This Year"),
     ALL_TIME("All Time")
+}
+
+internal fun matchesAnalyticsWindow(
+    entryMonthKey: String,
+    window: CategoryWindow,
+    currentMonthKey: String
+): Boolean {
+    if (window == CategoryWindow.ALL_TIME) return true
+    val curParts = currentMonthKey.split("-")
+    val curYear = curParts.getOrNull(0)?.toIntOrNull() ?: return true
+    val curMonth = curParts.getOrNull(1)?.toIntOrNull() ?: return true
+    val entParts = entryMonthKey.split("-")
+    val entYear = entParts.getOrNull(0)?.toIntOrNull() ?: return false
+    val entMonth = entParts.getOrNull(1)?.toIntOrNull() ?: return false
+
+    val curYm = curYear * 12 + (curMonth - 1)
+    val entYm = entYear * 12 + (entMonth - 1)
+
+    return when (window) {
+        CategoryWindow.LAST_MONTH -> entYm == curYm - 1
+        CategoryWindow.THIS_MONTH -> entYm == curYm
+        CategoryWindow.THIS_QUARTER -> entYear == curYear && ((entMonth - 1) / 3) == ((curMonth - 1) / 3)
+        CategoryWindow.LAST_6_MONTHS -> entYm in (curYm - 5)..curYm
+        CategoryWindow.THIS_YEAR -> entYear == curYear
+        CategoryWindow.ALL_TIME -> true
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -601,16 +631,12 @@ private fun CategoriesAndOnlineTab(
 ) {
     val tokens = LocalContraSurfaceTokens.current
     var window by remember { mutableStateOf(CategoryWindow.THIS_MONTH) }
-    val currentYear = remember(currentMonthKey) { currentMonthKey.take(4) }
 
-    val filteredDebits = remember(entries, window, currentMonthKey, currentYear) {
+    val filteredDebits = remember(entries, window, currentMonthKey) {
         val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
         entries.filter { e ->
-            e.entryTypeEnum == EntryType.DEBIT_SELAVU && when (window) {
-                CategoryWindow.THIS_MONTH -> monthFmt.format(Date(e.entryDateMillis)) == currentMonthKey
-                CategoryWindow.THIS_YEAR -> monthFmt.format(Date(e.entryDateMillis)).startsWith(currentYear)
-                CategoryWindow.ALL_TIME -> true
-            }
+            e.entryTypeEnum == EntryType.DEBIT_SELAVU &&
+                matchesAnalyticsWindow(monthFmt.format(Date(e.entryDateMillis)), window, currentMonthKey)
         }
     }
 
@@ -629,17 +655,19 @@ private fun CategoriesAndOnlineTab(
 
     val slices = remember(filteredDebits, totalSpendPaise) {
         filteredDebits
-            .groupBy { it.categoryEnum }
+            .groupBy { it.effectiveCategoryLabel }
             .entries
-            .map { (cat, list) ->
+            .map { (label, list) ->
                 val sum = list.sumOf { it.amountPaise }
-                Triple(cat, sum, list.size)
+                val baseCat = list.first().categoryEnum
+                Triple(label to baseCat, sum, list.size)
             }
             .sortedByDescending { it.second }
-            .mapIndexed { idx, (cat, sum, count) ->
+            .mapIndexed { idx, (labelAndCat, sum, count) ->
                 val share = if (totalSpendPaise > 0L) (sum.toDouble() / totalSpendPaise.toDouble()).toFloat() else 0f
                 CategorySlice(
-                    category = cat,
+                    category = labelAndCat.second,
+                    displayLabel = labelAndCat.first,
                     amountPaise = sum,
                     entryCount = count,
                     sharePct = share,
@@ -667,7 +695,8 @@ private fun CategoriesAndOnlineTab(
                         FilterChip(
                             selected = window == opt,
                             onClick = { window = opt },
-                            label = { Text(opt.label) }
+                            label = { Text(opt.label) },
+                            modifier = Modifier.testTag("items_window_${opt.name.lowercase()}")
                         )
                     }
                 }
@@ -760,7 +789,7 @@ private fun CategoriesAndOnlineTab(
             }
         }
 
-        items(slices, key = { it.category.name }) { slice ->
+        items(slices, key = { it.displayLabel }) { slice ->
             val pctInt = (slice.sharePct * 100f).toInt()
             ContraCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -788,7 +817,7 @@ private fun CategoriesAndOnlineTab(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = slice.category.displayName,
+                                text = slice.displayLabel,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -866,9 +895,8 @@ private fun SpendByPersonTab(
     selfDisplayName: String
 ) {
     val tokens = LocalContraSurfaceTokens.current
-    // Filter keys: "ALL", "THIS_MONTH", "THIS_YEAR", or "BUDGET:<budgetId>"
-    var selectedScopeKey by remember { mutableStateOf("THIS_MONTH") }
-    val currentYear = remember(currentMonthKey) { currentMonthKey.take(4) }
+    // Filter keys: CategoryWindow.name or "BUDGET:<budgetId>"
+    var selectedScopeKey by remember { mutableStateOf(CategoryWindow.THIS_MONTH.name) }
 
     val selectedBudget = remember(selectedScopeKey, budgets) {
         if (selectedScopeKey.startsWith("BUDGET:")) {
@@ -876,15 +904,17 @@ private fun SpendByPersonTab(
             budgets.firstOrNull { it.id == id }
         } else null
     }
+    val selectedTimeWindow = remember(selectedScopeKey) {
+        CategoryWindow.entries.firstOrNull { it.name == selectedScopeKey }
+    }
 
-    val scopedDebits = remember(entries, selectedScopeKey, selectedBudget, currentMonthKey, currentYear) {
+    val scopedDebits = remember(entries, selectedTimeWindow, selectedBudget, currentMonthKey) {
         val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
         entries.filter { e ->
             if (e.entryTypeEnum != EntryType.DEBIT_SELAVU) return@filter false
             when {
-                selectedScopeKey == "ALL" -> true
-                selectedScopeKey == "THIS_MONTH" -> monthFmt.format(Date(e.entryDateMillis)) == currentMonthKey
-                selectedScopeKey == "THIS_YEAR" -> monthFmt.format(Date(e.entryDateMillis)).startsWith(currentYear)
+                selectedTimeWindow != null ->
+                    matchesAnalyticsWindow(monthFmt.format(Date(e.entryDateMillis)), selectedTimeWindow, currentMonthKey)
                 selectedBudget != null -> {
                     when (selectedBudget.budgetPeriodEnum) {
                         BudgetPeriod.OCCASION -> e.budgetId == selectedBudget.id
@@ -947,25 +977,12 @@ private fun SpendByPersonTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
+                    items(CategoryWindow.entries, key = { it.name }) { opt ->
                         FilterChip(
-                            selected = selectedScopeKey == "THIS_MONTH",
-                            onClick = { selectedScopeKey = "THIS_MONTH" },
-                            label = { Text("This Month") }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedScopeKey == "THIS_YEAR",
-                            onClick = { selectedScopeKey = "THIS_YEAR" },
-                            label = { Text("This Year") }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedScopeKey == "ALL",
-                            onClick = { selectedScopeKey = "ALL" },
-                            label = { Text("All Spends") }
+                            selected = selectedScopeKey == opt.name,
+                            onClick = { selectedScopeKey = opt.name },
+                            label = { Text(opt.label) },
+                            modifier = Modifier.testTag("person_scope_${opt.name.lowercase()}")
                         )
                     }
                     items(budgets, key = { it.id }) { budget ->
