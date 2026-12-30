@@ -133,12 +133,14 @@ class PlayInAppUpdateController(private val appContext: Context) {
 
     /**
      * Checks Google Play for an in-app update.
-     * When [autoStartImmediate] is true and Play reports an update supporting IMMEDIATE mode,
-     * launches the native in-app update flow automatically without requiring a separate file download.
+     * When [autoStartMode] is non-null and Play reports an update, automatically launches the
+     * native inside-app update flow (Immediate or Flexible background download with fallback)
+     * without requiring a separate file download.
      */
     fun checkPlayUpdate(
-        autoStartImmediate: Boolean = false,
+        autoStartMode: InAppUpdateMode? = null,
         launcher: ActivityResultLauncher<IntentSenderRequest>? = null,
+        onAutoStarted: ((Boolean) -> Unit)? = null,
         onComplete: ((PlayInAppUpdateState) -> Unit)? = null
     ) {
         _state.value = PlayInAppUpdateState.Checking
@@ -152,11 +154,12 @@ class PlayInAppUpdateController(private val appContext: Context) {
                         onComplete?.invoke(next)
                     }
                     info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS -> {
-                        if (launcher != null) {
+                        val started = if (launcher != null) {
                             launchFlow(info, AppUpdateType.IMMEDIATE, launcher)
-                        }
+                        } else false
                         val next = PlayInAppUpdateState.Installing
                         _state.value = next
+                        if (started) onAutoStarted?.invoke(true)
                         onComplete?.invoke(next)
                     }
                     info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE -> {
@@ -168,8 +171,24 @@ class PlayInAppUpdateController(private val appContext: Context) {
                             flexibleAllowed = flexibleAllowed
                         )
                         _state.value = next
-                        if (autoStartImmediate && immediateAllowed && launcher != null) {
-                            launchFlow(info, AppUpdateType.IMMEDIATE, launcher)
+                        var started = false
+                        if (autoStartMode != null && launcher != null) {
+                            val desiredType = when (autoStartMode) {
+                                InAppUpdateMode.AUTOMATIC_IMMEDIATE ->
+                                    if (immediateAllowed) AppUpdateType.IMMEDIATE
+                                    else if (flexibleAllowed) AppUpdateType.FLEXIBLE
+                                    else null
+                                InAppUpdateMode.MANUAL_FLEXIBLE ->
+                                    if (flexibleAllowed) AppUpdateType.FLEXIBLE
+                                    else if (immediateAllowed) AppUpdateType.IMMEDIATE
+                                    else null
+                            }
+                            if (desiredType != null) {
+                                started = launchFlow(info, desiredType, launcher)
+                            }
+                        }
+                        if (autoStartMode != null) {
+                            onAutoStarted?.invoke(started)
                         }
                         onComplete?.invoke(next)
                     }
@@ -178,7 +197,7 @@ class PlayInAppUpdateController(private val appContext: Context) {
                             PlayInAppUpdateState.UpToDateOnPlay
                         } else {
                             PlayInAppUpdateState.NotManagedByPlay(
-                                "Installed outside Google Play. Direct inside-app updates activate automatically when installed from Google Play."
+                                "This build was installed outside Google Play. Automatic inside-app updating activates automatically when installed from the Play Store."
                             )
                         }
                         _state.value = next

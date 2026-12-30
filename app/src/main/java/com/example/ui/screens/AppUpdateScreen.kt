@@ -466,15 +466,15 @@ fun AppUpdateSubScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Auto-Check Updates on Launch",
+                                text = "Auto-Find & Update on Launch",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = if (updatePrefs.autoCheckOnLaunch) {
-                                    "Auto check active: ContraPay checks for updates automatically when opened."
+                                    "Active: ContraPay checks on launch (and when returning after 6 hours) and starts your chosen in-app update mode automatically on Google Play installs."
                                 } else {
-                                    "Manual check active: Updates are checked only when you tap Check for Updates Now."
+                                    "Manual only: Updates are checked when you tap Check for Updates Now."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -699,7 +699,7 @@ private fun RemoteUpdateStatusBanner(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Direct one-tap installation inside the app activates when installed from Google Play. For this direct build, tapping below opens the verified release so Android updates ContraPay in place without losing your data.",
+                            text = "This copy was installed outside Google Play, so Android blocks silent inside-app APK self-installs for safety. Once installed from Google Play, updates download and install automatically inside ContraPay.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

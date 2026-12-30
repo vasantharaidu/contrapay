@@ -773,13 +773,20 @@ private fun AuthenticatedContraPayShell(
         playUpdateController.onUpdateFlowResult(result.resultCode)
     }
     var dismissFlexibleRestartPrompt by remember { mutableStateOf(false) }
+    var hasAutoCheckedOnLaunch by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, playUpdateController) {
+    var triggerUpdateCheckRef by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    DisposableEffect(lifecycleOwner, playUpdateController, updatePrefs.autoCheckOnLaunch, updatePrefs.lastCheckedMillis) {
         playUpdateController.register()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 playUpdateController.resumePendingUpdateIfNeeded(playUpdateLauncher)
+                val staleAfterMs = 6L * 60L * 60L * 1000L
+                val isStale = System.currentTimeMillis() - updatePrefs.lastCheckedMillis > staleAfterMs
+                if (updatePrefs.autoCheckOnLaunch && isStale && hasAutoCheckedOnLaunch) {
+                    triggerUpdateCheckRef?.invoke(true)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -799,7 +806,6 @@ private fun AuthenticatedContraPayShell(
     val carryForwardPrefs by carryForwardStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = CarryForwardPreferences())
     var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     var showAutoUpdateDialog by remember { mutableStateOf(false) }
-    var hasAutoCheckedOnLaunch by remember { mutableStateOf(false) }
     var hasNotifiedRemindersThisSession by remember { mutableStateOf(false) }
 
     val toggleCarryForward: (Boolean) -> Unit = { enabled ->
@@ -824,18 +830,29 @@ private fun AuthenticatedContraPayShell(
     }
 
     val triggerUpdateCheck: (Boolean) -> Unit = { isAutoLaunch ->
-        // 1. Check Google Play In-App Updates first (installs right inside app without a separate file)
-        val shouldAutoStartImmediate = isAutoLaunch &&
-            updatePrefs.autoCheckOnLaunch &&
-            updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE
+        // 1. Check Google Play In-App Updates first (finds, downloads & installs right inside app without a separate file)
+        val autoStartMode = if (isAutoLaunch && updatePrefs.autoCheckOnLaunch) {
+            updatePrefs.installMode
+        } else {
+            null
+        }
+        var autoFlowLaunched = false
         playUpdateController.checkPlayUpdate(
-            autoStartImmediate = shouldAutoStartImmediate,
-            launcher = playUpdateLauncher
+            autoStartMode = autoStartMode,
+            launcher = playUpdateLauncher,
+            onAutoStarted = { launched -> autoFlowLaunched = launched }
         ) { playResult ->
             if (playResult is PlayInAppUpdateState.ReadyToUpdate) {
                 scope.launch { updateStore.recordCheckTimestamp() }
-                if (!isAutoLaunch) {
+                if (isAutoLaunch) {
+                    if (!autoFlowLaunched &&
+                        playResult.availableVersionCode.toString() != updatePrefs.dismissedVersionTag
+                    ) {
+                        showAutoUpdateDialog = true
+                    }
+                } else {
                     viewModel.showMessage("In-app update ready (Build #${playResult.availableVersionCode})")
+                    showAutoUpdateDialog = true
                 }
             } else if (playResult is PlayInAppUpdateState.UpToDateOnPlay) {
                 scope.launch { updateStore.recordCheckTimestamp() }
@@ -850,29 +867,32 @@ private fun AuthenticatedContraPayShell(
             if (result !is UpdateCheckState.Error) {
                 updateStore.recordCheckTimestamp()
             }
+            val currentPlayState = playUpdateController.state.value
+            val hasPlayFlow = currentPlayState is PlayInAppUpdateState.ReadyToUpdate ||
+                currentPlayState is PlayInAppUpdateState.Downloading ||
+                currentPlayState is PlayInAppUpdateState.DownloadedReadyToInstall ||
+                currentPlayState is PlayInAppUpdateState.Installing
+            val isPlayManagedUpToDate = currentPlayState is PlayInAppUpdateState.UpToDateOnPlay
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
                     val latestTag = result.latestRelease.normalizedVersion
-                    val hasPlayFlow = playUpdateController.state.value is PlayInAppUpdateState.ReadyToUpdate ||
-                        playUpdateController.state.value is PlayInAppUpdateState.Downloading ||
-                        playUpdateController.state.value is PlayInAppUpdateState.Installing
                     if (isAutoLaunch) {
-                        if (!hasPlayFlow && latestTag != updatePrefs.dismissedVersionTag) {
+                        if (!hasPlayFlow && !isPlayManagedUpToDate && latestTag != updatePrefs.dismissedVersionTag) {
                             showAutoUpdateDialog = true
                         }
-                    } else if (!hasPlayFlow) {
+                    } else if (!hasPlayFlow && !isPlayManagedUpToDate) {
                         viewModel.showMessage("Update ready: ContraPay ${result.latestRelease.displayVersionLabel}")
                     }
                 }
                 is UpdateCheckState.UpToDate -> {
-                    if (!isAutoLaunch && playUpdateController.state.value !is PlayInAppUpdateState.ReadyToUpdate) {
+                    if (!isAutoLaunch && currentPlayState !is PlayInAppUpdateState.ReadyToUpdate) {
                         viewModel.showMessage("ContraPay v${result.currentVersion} is up to date")
                     }
                 }
                 is UpdateCheckState.Error -> {
                     if (!isAutoLaunch &&
-                        playUpdateController.state.value !is PlayInAppUpdateState.ReadyToUpdate &&
-                        playUpdateController.state.value !is PlayInAppUpdateState.UpToDateOnPlay
+                        currentPlayState !is PlayInAppUpdateState.ReadyToUpdate &&
+                        currentPlayState !is PlayInAppUpdateState.UpToDateOnPlay
                     ) {
                         viewModel.showMessage(result.message)
                     }
@@ -881,6 +901,7 @@ private fun AuthenticatedContraPayShell(
             }
         }
     }
+    triggerUpdateCheckRef = triggerUpdateCheck
 
     LaunchedEffect(updatePrefs.autoCheckOnLaunch) {
         if (updatePrefs.autoCheckOnLaunch && !hasAutoCheckedOnLaunch) {
@@ -1599,27 +1620,43 @@ private fun AuthenticatedContraPayShell(
     }
 
     val availableUpdate = updateCheckState as? UpdateCheckState.UpdateAvailable
-    val playReady = playUpdateState is PlayInAppUpdateState.ReadyToUpdate
-    if (showAutoUpdateDialog && availableUpdate != null) {
+    val playReadyState = playUpdateState as? PlayInAppUpdateState.ReadyToUpdate
+    val playReady = playReadyState != null
+    val dialogRelease = availableUpdate?.latestRelease ?: playReadyState?.let {
+        com.example.data.AppReleaseNote(
+            versionName = BuildConfig.VERSION_NAME,
+            releaseDate = "Latest",
+            title = "In-App Update Ready",
+            highlights = listOf("Downloads and installs directly inside ContraPay."),
+            buildNumber = it.availableVersionCode,
+            isActionsBuild = true
+        )
+    }
+    if (showAutoUpdateDialog && dialogRelease != null && (playReady || availableUpdate != null)) {
         UpdateAvailableDialog(
-            currentVersion = availableUpdate.currentVersion,
-            latestRelease = availableUpdate.latestRelease,
+            currentVersion = availableUpdate?.currentVersion ?: BuildConfig.VERSION_NAME,
+            latestRelease = dialogRelease,
             isNativeInAppSupported = playReady,
             onUpdateNow = {
                 showAutoUpdateDialog = false
                 if (playReady && playUpdateController.startInAppUpdate(playUpdateLauncher, updatePrefs.installMode)) {
                     return@UpdateAvailableDialog
                 }
-                val targetUrl = availableUpdate.latestRelease.apkDownloadUrl
-                    ?: availableUpdate.latestRelease.releaseUrl
+                val targetUrl = availableUpdate?.latestRelease?.apkDownloadUrl
+                    ?: availableUpdate?.latestRelease?.releaseUrl
                     ?: AppUpdateManager.RELEASES_PAGE_URL
                 AppUpdateManager.openVerifiedUpdateUrl(context, targetUrl)
                     .onFailure { viewModel.showMessage("Could not open browser for update") }
             },
             onLater = {
                 showAutoUpdateDialog = false
+                val dismissKey = if (playReadyState != null) {
+                    playReadyState.availableVersionCode.toString()
+                } else {
+                    dialogRelease.normalizedVersion
+                }
                 scope.launch {
-                    updateStore.setDismissedVersion(availableUpdate.latestRelease.normalizedVersion)
+                    updateStore.setDismissedVersion(dismissKey)
                 }
             }
         )
