@@ -93,6 +93,8 @@ import com.example.data.CarryForwardPreferences
 import com.example.data.CarryForwardPreferencesStore
 import com.example.data.ContraContact
 import com.example.data.ContraPayRepository
+import com.example.data.GitHubApkInstallState
+import com.example.data.GitHubApkInstaller
 import com.example.data.InAppUpdateMode
 import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
@@ -772,21 +774,28 @@ private fun AuthenticatedContraPayShell(
     val updatePrefs by updateStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = UpdatePreferences())
     val playUpdateController = remember(context) { PlayInAppUpdateController(context.applicationContext) }
     val playUpdateState by playUpdateController.state.collectAsStateWithLifecycle()
+    val gitHubApkInstaller = remember(context) { GitHubApkInstaller(context.applicationContext) }
+    val gitHubInstallState by gitHubApkInstaller.state.collectAsStateWithLifecycle()
     val playUpdateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         playUpdateController.onUpdateFlowResult(result.resultCode)
     }
     var dismissFlexibleRestartPrompt by remember { mutableStateOf(false) }
+    var dismissGitHubReadyPrompt by remember { mutableStateOf(false) }
     var hasAutoCheckedOnLaunch by remember { mutableStateOf(false) }
+    var hasAutoStartedGitHubDownload by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var triggerUpdateCheckRef by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
-    DisposableEffect(lifecycleOwner, playUpdateController, updatePrefs.autoCheckOnLaunch, updatePrefs.lastCheckedMillis) {
+    DisposableEffect(lifecycleOwner, playUpdateController, gitHubApkInstaller, updatePrefs.autoCheckOnLaunch, updatePrefs.lastCheckedMillis) {
         playUpdateController.register()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 playUpdateController.resumePendingUpdateIfNeeded(playUpdateLauncher)
+                gitHubApkInstaller.resumePendingInstallIfPermitted { msg ->
+                    viewModel.showMessage(msg)
+                }
                 val staleAfterMs = 6L * 60L * 60L * 1000L
                 val isStale = System.currentTimeMillis() - updatePrefs.lastCheckedMillis > staleAfterMs
                 if (updatePrefs.autoCheckOnLaunch && isStale && hasAutoCheckedOnLaunch) {
@@ -804,6 +813,14 @@ private fun AuthenticatedContraPayShell(
     LaunchedEffect(playUpdateState) {
         if (playUpdateState is PlayInAppUpdateState.DownloadedReadyToInstall) {
             dismissFlexibleRestartPrompt = false
+        }
+    }
+
+    LaunchedEffect(gitHubInstallState) {
+        if (gitHubInstallState is GitHubApkInstallState.NeedsInstallPermission ||
+            gitHubInstallState is GitHubApkInstallState.ReadyToInstall
+        ) {
+            dismissGitHubReadyPrompt = false
         }
     }
 
@@ -881,9 +898,24 @@ private fun AuthenticatedContraPayShell(
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
                     val latestTag = result.latestRelease.normalizedVersion
+                    val canDirectDownload = !result.latestRelease.isActionsBuild
                     if (isAutoLaunch) {
                         if (!hasPlayFlow && !isPlayManagedUpToDate && latestTag != updatePrefs.dismissedVersionTag) {
-                            showAutoUpdateDialog = true
+                            if (updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE &&
+                                canDirectDownload &&
+                                !hasAutoStartedGitHubDownload &&
+                                !gitHubApkInstaller.isBusy()
+                            ) {
+                                hasAutoStartedGitHubDownload = true
+                                viewModel.showMessage("Downloading ContraPay ${result.latestRelease.displayVersionLabel} inside app…")
+                                gitHubApkInstaller.startDownloadAndInstall(
+                                    release = result.latestRelease,
+                                    cachedUpdateState = result,
+                                    onStatusMessage = { msg -> viewModel.showMessage(msg) }
+                                )
+                            } else {
+                                showAutoUpdateDialog = true
+                            }
                         }
                     } else if (!hasPlayFlow && !isPlayManagedUpToDate) {
                         viewModel.showMessage("Update ready: ContraPay ${result.latestRelease.displayVersionLabel}")
@@ -1022,17 +1054,45 @@ private fun AuthenticatedContraPayShell(
                 ProfileSubScreen.APP_UPDATE -> AppUpdateSubScreen(
                     updateState = updateCheckState,
                     playUpdateState = playUpdateState,
+                    gitHubInstallState = gitHubInstallState,
                     updatePrefs = updatePrefs,
                     onCheckNow = { triggerUpdateCheck(false) },
                     onStartInAppUpdate = { chosenMode ->
                         val launched = playUpdateController.startInAppUpdate(playUpdateLauncher, chosenMode)
                         if (!launched) {
-                            viewModel.showMessage("Checking latest update availability…")
-                            triggerUpdateCheck(false)
+                            val latestRelease = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease
+                            if (latestRelease != null && !latestRelease.isActionsBuild) {
+                                gitHubApkInstaller.startDownloadAndInstall(
+                                    release = latestRelease,
+                                    cachedUpdateState = updateCheckState,
+                                    onStatusMessage = { msg -> viewModel.showMessage(msg) }
+                                )
+                            } else {
+                                viewModel.showMessage("Checking latest update availability…")
+                                triggerUpdateCheck(false)
+                            }
                         }
                     },
                     onCompleteFlexibleInstall = {
                         playUpdateController.completeFlexibleUpdate()
+                    },
+                    onStartGitHubInstall = { release ->
+                        gitHubApkInstaller.startDownloadAndInstall(
+                            release = release,
+                            cachedUpdateState = updateCheckState,
+                            onStatusMessage = { msg -> viewModel.showMessage(msg) }
+                        )
+                    },
+                    onInstallDownloadedGitHubApk = {
+                        gitHubApkInstaller.installDownloadedApk { msg -> viewModel.showMessage(msg) }
+                    },
+                    onGrantInstallPermission = {
+                        gitHubApkInstaller.openInstallUnknownAppsSettings()
+                            .onFailure { viewModel.showMessage("Open Settings → Install unknown apps to allow ContraPay") }
+                    },
+                    onCancelGitHubDownload = {
+                        gitHubApkInstaller.cancelDownload()
+                        viewModel.showMessage("Update download cancelled")
                     },
                     onSelectInstallMode = { mode ->
                         scope.launch {
@@ -1698,6 +1758,7 @@ private fun AuthenticatedContraPayShell(
     val availableUpdate = updateCheckState as? UpdateCheckState.UpdateAvailable
     val playReadyState = playUpdateState as? PlayInAppUpdateState.ReadyToUpdate
     val playReady = playReadyState != null
+    val canInAppGitHubInstall = availableUpdate != null && !availableUpdate.latestRelease.isActionsBuild
     val dialogRelease = availableUpdate?.latestRelease ?: playReadyState?.let {
         com.example.data.AppReleaseNote(
             versionName = BuildConfig.VERSION_NAME,
@@ -1712,10 +1773,20 @@ private fun AuthenticatedContraPayShell(
         UpdateAvailableDialog(
             currentVersion = availableUpdate?.currentVersion ?: BuildConfig.VERSION_NAME,
             latestRelease = dialogRelease,
-            isNativeInAppSupported = playReady,
+            isNativeInAppSupported = playReady || canInAppGitHubInstall,
             onUpdateNow = {
                 showAutoUpdateDialog = false
                 if (playReady && playUpdateController.startInAppUpdate(playUpdateLauncher, updatePrefs.installMode)) {
+                    return@UpdateAvailableDialog
+                }
+                if (canInAppGitHubInstall && availableUpdate != null) {
+                    viewModel.showMessage("Downloading ${availableUpdate.latestRelease.displayVersionLabel} inside app…")
+                    gitHubApkInstaller.startDownloadAndInstall(
+                        release = availableUpdate.latestRelease,
+                        cachedUpdateState = availableUpdate,
+                        onStatusMessage = { msg -> viewModel.showMessage(msg) }
+                    )
+                    activeSubScreen = ProfileSubScreen.APP_UPDATE
                     return@UpdateAvailableDialog
                 }
                 val targetUrl = availableUpdate?.latestRelease?.apkDownloadUrl
@@ -1746,5 +1817,73 @@ private fun AuthenticatedContraPayShell(
             },
             onLater = { dismissFlexibleRestartPrompt = true }
         )
+    }
+
+    val currentGitHubState = gitHubInstallState
+    if (activeSubScreen != ProfileSubScreen.APP_UPDATE && !dismissGitHubReadyPrompt) {
+        when (currentGitHubState) {
+            is GitHubApkInstallState.NeedsInstallPermission -> {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { dismissGitHubReadyPrompt = true },
+                    title = { androidx.compose.material3.Text("Allow Update Install") },
+                    text = {
+                        androidx.compose.material3.Text(
+                            "${currentGitHubState.versionLabel} is downloaded inside ContraPay. Enable \"Allow from this source\" once so the installer can launch automatically."
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                dismissGitHubReadyPrompt = true
+                                gitHubApkInstaller.openInstallUnknownAppsSettings()
+                                    .onFailure { viewModel.showMessage("Open Settings → Install unknown apps to allow ContraPay") }
+                            },
+                            modifier = Modifier.testTag("github_dialog_allow_install_button")
+                        ) {
+                            androidx.compose.material3.Text("Allow & Install")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { dismissGitHubReadyPrompt = true },
+                            modifier = Modifier.testTag("github_dialog_allow_later_button")
+                        ) {
+                            androidx.compose.material3.Text("Later")
+                        }
+                    }
+                )
+            }
+            is GitHubApkInstallState.ReadyToInstall -> {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { dismissGitHubReadyPrompt = true },
+                    title = { androidx.compose.material3.Text("Update Ready to Install") },
+                    text = {
+                        androidx.compose.material3.Text(
+                            "${currentGitHubState.versionLabel} has finished downloading inside ContraPay. Tap Install Now to apply it."
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                dismissGitHubReadyPrompt = true
+                                gitHubApkInstaller.installDownloadedApk { msg -> viewModel.showMessage(msg) }
+                            },
+                            modifier = Modifier.testTag("github_dialog_install_now_button")
+                        ) {
+                            androidx.compose.material3.Text("Install Now")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { dismissGitHubReadyPrompt = true },
+                            modifier = Modifier.testTag("github_dialog_install_later_button")
+                        ) {
+                            androidx.compose.material3.Text("Later")
+                        }
+                    }
+                )
+            }
+            else -> Unit
+        }
     }
 }

@@ -2,5 +2,6 @@
 <paths>
     <cache-path name="exports" path="exports/" />
     <cache-path name="camera_tmp" path="camera_tmp/" />
+    <cache-path name="updates" path="updates/" />
     <files-path name="receipts" path="receipts/" />
 </paths>

@@ -23,9 +23,9 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.AppReleaseNote
 import com.example.data.AppUpdateManager
+import com.example.data.GitHubApkInstallState
 import com.example.data.InAppUpdateMode
 import com.example.data.PlayInAppUpdateState
 import com.example.data.UpdateCheckState
@@ -85,10 +86,15 @@ import java.util.Locale
 fun AppUpdateSubScreen(
     updateState: UpdateCheckState,
     playUpdateState: PlayInAppUpdateState,
+    gitHubInstallState: GitHubApkInstallState,
     updatePrefs: UpdatePreferences,
     onCheckNow: () -> Unit,
     onStartInAppUpdate: (InAppUpdateMode) -> Unit,
     onCompleteFlexibleInstall: () -> Unit,
+    onStartGitHubInstall: (AppReleaseNote) -> Unit,
+    onInstallDownloadedGitHubApk: () -> Unit,
+    onGrantInstallPermission: () -> Unit,
+    onCancelGitHubDownload: () -> Unit,
     onSelectInstallMode: (InAppUpdateMode) -> Unit,
     onToggleAutoCheck: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -116,6 +122,8 @@ fun AppUpdateSubScreen(
         shareDownloadInfo = AppUpdateManager.fetchLatestShareDownloadInfo(updateState)
     }
 
+    val isGitHubDownloading = gitHubInstallState is GitHubApkInstallState.Resolving ||
+        gitHubInstallState is GitHubApkInstallState.Downloading
     val isChecking = updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking
     val lastCheckedLabel = remember(updatePrefs.lastCheckedMillis, updateState) {
         val ts = when (updateState) {
@@ -206,6 +214,12 @@ fun AppUpdateSubScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             when {
+                                gitHubInstallState is GitHubApkInstallState.ReadyToInstall ->
+                                    SemanticStatusPill(label = "Install Ready", tone = BadgeTone.RECEIVABLE)
+                                gitHubInstallState is GitHubApkInstallState.NeedsInstallPermission ->
+                                    SemanticStatusPill(label = "Allow Install", tone = BadgeTone.AWAITING)
+                                isGitHubDownloading ->
+                                    SemanticStatusPill(label = "Downloading", tone = BadgeTone.CONTRA)
                                 playUpdateState is PlayInAppUpdateState.DownloadedReadyToInstall ->
                                     SemanticStatusPill(label = "Install Ready", tone = BadgeTone.RECEIVABLE)
                                 playUpdateState is PlayInAppUpdateState.Downloading ->
@@ -220,7 +234,9 @@ fun AppUpdateSubScreen(
                                     SemanticStatusPill(label = "Checking", tone = BadgeTone.CONTRA)
                                 playUpdateState is PlayInAppUpdateState.UpToDateOnPlay || updateState is UpdateCheckState.UpToDate ->
                                     SemanticStatusPill(label = "Latest", tone = BadgeTone.RECEIVABLE)
-                                updateState is UpdateCheckState.Error || playUpdateState is PlayInAppUpdateState.Failed ->
+                                updateState is UpdateCheckState.Error ||
+                                    playUpdateState is PlayInAppUpdateState.Failed ||
+                                    gitHubInstallState is GitHubApkInstallState.Failed ->
                                     SemanticStatusPill(label = "Retry", tone = BadgeTone.OWED)
                                 else ->
                                     SemanticStatusPill(label = "Installed", tone = BadgeTone.NEUTRAL)
@@ -379,16 +395,37 @@ fun AppUpdateSubScreen(
                             }
 
                             else -> {
-                                // Show remote update check state (for Play up-to-date or sideloaded builds)
-                                RemoteUpdateStatusBanner(
-                                    updateState = updateState,
-                                    playUpdateState = playUpdateState,
-                                    shareDownloadInfo = shareDownloadInfo,
-                                    onOpenVerifiedLink = { url ->
-                                        AppUpdateManager.openVerifiedUpdateUrl(context, url)
-                                            .onFailure { onShowMessage("Could not open update link") }
+                                when (gitHubInstallState) {
+                                    is GitHubApkInstallState.Resolving,
+                                    is GitHubApkInstallState.Downloading,
+                                    is GitHubApkInstallState.NeedsInstallPermission,
+                                    is GitHubApkInstallState.ReadyToInstall,
+                                    is GitHubApkInstallState.Failed -> {
+                                        GitHubInstallStatusCard(
+                                            state = gitHubInstallState,
+                                            onCancel = onCancelGitHubDownload,
+                                            onGrantPermission = onGrantInstallPermission,
+                                            onInstallNow = onInstallDownloadedGitHubApk,
+                                            onRetry = { release -> onStartGitHubInstall(release) },
+                                            onOpenFallback = { url ->
+                                                AppUpdateManager.openVerifiedUpdateUrl(context, url)
+                                                    .onFailure { onShowMessage("Could not open update link") }
+                                            }
+                                        )
                                     }
-                                )
+                                    GitHubApkInstallState.Idle -> {
+                                        RemoteUpdateStatusBanner(
+                                            updateState = updateState,
+                                            playUpdateState = playUpdateState,
+                                            shareDownloadInfo = shareDownloadInfo,
+                                            onStartGitHubInstall = onStartGitHubInstall,
+                                            onOpenVerifiedLink = { url ->
+                                                AppUpdateManager.openVerifiedUpdateUrl(context, url)
+                                                    .onFailure { onShowMessage("Could not open update link") }
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -396,6 +433,7 @@ fun AppUpdateSubScreen(
                         Button(
                             onClick = onCheckNow,
                             enabled = !isChecking &&
+                                !isGitHubDownloading &&
                                 playUpdateState !is PlayInAppUpdateState.Downloading &&
                                 playUpdateState !is PlayInAppUpdateState.Installing,
                             modifier = Modifier
@@ -431,24 +469,18 @@ fun AppUpdateSubScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
-                                Spacer(Modifier.width(8.dp))
-                                SemanticStatusPill(label = "Play Store Only", tone = BadgeTone.NEUTRAL)
-                            }
+                            Spacer(Modifier.width(8.dp))
+                            SemanticStatusPill(label = "Direct In-App", tone = BadgeTone.RECEIVABLE)
                         }
                         Text(
-                            text = if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
-                                "Your current copy was installed outside Google Play. These settings activate automatically once you install ContraPay from Google Play."
-                            } else {
-                                "Choose how ContraPay applies official Google Play updates directly inside the app."
-                            },
+                            text = "Choose how ContraPay downloads and installs new GitHub releases directly inside the app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         InstallModeOptionRow(
                             title = "Automatic Update (Immediate)",
-                            subtitle = "Automatically updates and restarts inside the app as soon as a new version is available.",
+                            subtitle = "Automatically downloads new releases inside the app on launch and opens the installer when ready.",
                             selected = updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE,
                             testTag = "update_mode_auto",
                             onClick = { onSelectInstallMode(InAppUpdateMode.AUTOMATIC_IMMEDIATE) }
@@ -456,7 +488,7 @@ fun AppUpdateSubScreen(
 
                         InstallModeOptionRow(
                             title = "Manual In-App Install (Flexible)",
-                            subtitle = "Downloads quietly in the background inside the app, then prompts you to tap Restart & Install when ready.",
+                            subtitle = "Alerts you when an update is found, then downloads and installs inside the app when you tap Update.",
                             selected = updatePrefs.installMode == InAppUpdateMode.MANUAL_FLEXIBLE,
                             testTag = "update_mode_manual",
                             onClick = { onSelectInstallMode(InAppUpdateMode.MANUAL_FLEXIBLE) }
@@ -488,7 +520,7 @@ fun AppUpdateSubScreen(
                             )
                             Text(
                                 text = if (updatePrefs.autoCheckOnLaunch) {
-                                    "Active: ContraPay checks on launch (and when returning after 6 hours) and starts your chosen in-app update mode automatically on Google Play installs."
+                                    "Active: ContraPay checks on launch (and when returning after 6 hours) and starts your chosen in-app update mode automatically."
                                 } else {
                                     "Manual only: Updates are checked when you tap Check for Updates Now."
                                 },
@@ -641,10 +673,223 @@ private fun InstallModeOptionRow(
 }
 
 @Composable
+private fun GitHubInstallStatusCard(
+    state: GitHubApkInstallState,
+    onCancel: () -> Unit,
+    onGrantPermission: () -> Unit,
+    onInstallNow: () -> Unit,
+    onRetry: (AppReleaseNote) -> Unit,
+    onOpenFallback: (String) -> Unit
+) {
+    when (state) {
+        is GitHubApkInstallState.Resolving -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                Text(
+                    text = "Preparing ${state.versionLabel} download…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        is GitHubApkInstallState.Downloading -> {
+            val pct = (state.progressFraction * 100f).toInt()
+            val downloadedMb = state.bytesDownloaded / (1024f * 1024f)
+            val totalMb = state.totalBytes / (1024f * 1024f)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (state.totalBytes > 0L) {
+                        "Downloading ${state.versionLabel} inside app… $pct% (%.1f / %.1f MB)".format(Locale.US, downloadedMb, totalMb)
+                    } else {
+                        "Downloading ${state.versionLabel} inside app… %.1f MB".format(Locale.US, downloadedMb)
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (state.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { state.progressFraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Text(
+                    text = "Android's update prompt will open automatically as soon as the download completes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cancel_github_download_button")
+                ) {
+                    Text("Cancel Download")
+                }
+            }
+        }
+
+        is GitHubApkInstallState.NeedsInstallPermission -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "One-Time Install Permission Needed",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Text(
+                    text = "${state.versionLabel} is downloaded inside ContraPay! Enable \"Allow from this source\" once on the next screen, then return and installation starts automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Button(
+                    onClick = onGrantPermission,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("allow_install_unknown_apps_button")
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Allow & Install ${state.versionLabel}")
+                }
+            }
+        }
+
+        is GitHubApkInstallState.ReadyToInstall -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "${state.versionLabel} Downloaded & Ready",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "Tap below to open Android's update prompt and install ${state.versionLabel} right away. Your data stays safe.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Button(
+                    onClick = onInstallNow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("install_downloaded_github_apk_button")
+                ) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Install ${state.versionLabel} Now")
+                }
+            }
+        }
+
+        is GitHubApkInstallState.Failed -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (state.release != null) {
+                    Button(
+                        onClick = { onRetry(state.release) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("retry_github_in_app_update_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Retry In-App Download")
+                    }
+                }
+                val fallback = state.fallbackUrl
+                if (!fallback.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = { onOpenFallback(fallback) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("fallback_open_release_button")
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Release in Browser")
+                    }
+                }
+            }
+        }
+
+        GitHubApkInstallState.Idle -> Unit
+    }
+}
+
+@Composable
 private fun RemoteUpdateStatusBanner(
     updateState: UpdateCheckState,
     playUpdateState: PlayInAppUpdateState,
     shareDownloadInfo: AppUpdateManager.ShareDownloadInfo,
+    onStartGitHubInstall: (AppReleaseNote) -> Unit,
     onOpenVerifiedLink: (String) -> Unit
 ) {
     when {
@@ -680,6 +925,11 @@ private fun RemoteUpdateStatusBanner(
 
         updateState is UpdateCheckState.UpdateAvailable -> {
             val latest = updateState.latestRelease
+            val resolvedDirectApkUrl = latest.apkDownloadUrl?.takeIf { it.isNotBlank() }
+                ?: shareDownloadInfo.downloadUrl.takeIf {
+                    shareDownloadInfo.isDirectApkFile &&
+                        shareDownloadInfo.versionLabel.equals(latest.displayVersionLabel, ignoreCase = true)
+                }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -695,56 +945,56 @@ private fun RemoteUpdateStatusBanner(
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "A newer version of ContraPay is ready to install with the latest improvements and fixes.",
+                    text = if (latest.isActionsBuild) {
+                        "A newer workflow build is available. Open GitHub to inspect it or wait for the published release APK."
+                    } else {
+                        "Downloads directly inside ContraPay and opens Android's update prompt — no browser needed."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-                if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
-                    Row(
+                if (!latest.isActionsBuild) {
+                    Button(
+                        onClick = { onStartGitHubInstall(latest) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .height(48.dp)
+                            .testTag("download_latest_update_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "This copy was installed outside Google Play, so Android blocks silent inside-app APK self-installs for safety. Once installed from Google Play, updates download and install automatically inside ContraPay.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Download & Install ${latest.displayVersionLabel}")
                     }
-                }
-                val resolvedDirectApkUrl = latest.apkDownloadUrl?.takeIf { it.isNotBlank() }
-                    ?: shareDownloadInfo.downloadUrl.takeIf {
-                        shareDownloadInfo.isDirectApkFile &&
-                            shareDownloadInfo.versionLabel.equals(latest.displayVersionLabel, ignoreCase = true)
+                    TextButton(
+                        onClick = {
+                            val targetUrl = resolvedDirectApkUrl
+                                ?: latest.releaseUrl
+                                ?: AppUpdateManager.RELEASES_PAGE_URL
+                            onOpenVerifiedLink(targetUrl)
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .testTag("open_release_in_browser_link")
+                    ) {
+                        Text("Open Release Page in Browser")
                     }
-                val targetUrl = resolvedDirectApkUrl
-                    ?: latest.releaseUrl
-                    ?: AppUpdateManager.RELEASES_PAGE_URL
-                val buttonLabel = if (resolvedDirectApkUrl != null) {
-                    "Download ${latest.displayVersionLabel} APK"
                 } else {
-                    "Open ${latest.displayVersionLabel} Release"
-                }
-                Button(
-                    onClick = { onOpenVerifiedLink(targetUrl) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("download_latest_update_button")
-                ) {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(buttonLabel)
+                    Button(
+                        onClick = {
+                            val targetUrl = resolvedDirectApkUrl
+                                ?: latest.releaseUrl
+                                ?: AppUpdateManager.RELEASES_PAGE_URL
+                            onOpenVerifiedLink(targetUrl)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("download_latest_update_button")
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open ${latest.displayVersionLabel}")
+                    }
                 }
             }
         }
@@ -777,13 +1027,6 @@ private fun RemoteUpdateStatusBanner(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-                if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
-                    Text(
-                        text = playUpdateState.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
