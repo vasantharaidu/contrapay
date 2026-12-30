@@ -1,16 +1,21 @@
 package com.example
 
+import com.example.data.AccountWallet
 import com.example.data.EntryType
 import com.example.data.LearnedCategoryRule
 import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
 import com.example.data.StatementEntryMeta
+import com.example.data.WalletType
 import com.example.domain.PdfTextExtractionResult
 import com.example.domain.StatementAnalysisSummary
 import com.example.domain.StatementExpenseParser
 import com.example.domain.StatementPdfAndFileReader
 import com.example.domain.StatementSource
+import com.example.ui.screens.AnalyticsAccountFilterKeys
 import com.example.ui.screens.CategoryWindow
+import com.example.ui.screens.computeAccountSummaries
+import com.example.ui.screens.filterEntriesByAccountSelection
 import com.example.ui.screens.matchesAnalyticsWindow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -494,5 +499,46 @@ class StatementExpenseParserTest {
         assertFalse(matchesAnalyticsWindow("2025-12", CategoryWindow.THIS_QUARTER, "2026-01"))
         assertTrue(matchesAnalyticsWindow("2025-08", CategoryWindow.LAST_6_MONTHS, "2026-01"))
         assertFalse(matchesAnalyticsWindow("2025-07", CategoryWindow.LAST_6_MONTHS, "2026-01"))
+    }
+
+    @Test
+    fun consolidatesTwoCreditCardsAndThreeSavingsAccountsWithoutDoubleCountingTransfers() {
+        val decMillis = StatementExpenseParser.parseFlexibleDateMillis("12/12/2026")!!
+        val wallets = listOf(
+            AccountWallet(id = "cc1", name = "HDFC Card", walletType = WalletType.CREDIT_CARD.name),
+            AccountWallet(id = "cc2", name = "ICICI Card", walletType = WalletType.CREDIT_CARD.name),
+            AccountWallet(id = "sb1", name = "SBI Savings", walletType = WalletType.BANK.name),
+            AccountWallet(id = "sb2", name = "HDFC Savings", walletType = WalletType.BANK.name),
+            AccountWallet(id = "sb3", name = "Axis Savings", walletType = WalletType.BANK.name)
+        )
+        val entries = listOf(
+            LedgerEntry(id = "e1", title = "Swiggy", entryType = EntryType.DEBIT_SELAVU.name, amountPaise = 50_000L, category = LedgerCategory.DINING.name, walletId = "cc1", walletName = "HDFC Card", entryDateMillis = decMillis),
+            LedgerEntry(id = "e2", title = "Amazon", entryType = EntryType.DEBIT_SELAVU.name, amountPaise = 200_000L, category = LedgerCategory.ONLINE_SHOPPING.name, walletId = "cc2", walletName = "ICICI Card", entryDateMillis = decMillis),
+            LedgerEntry(id = "e3", title = "Salary", entryType = EntryType.CREDIT_VARAVU.name, amountPaise = 8_000_000L, category = LedgerCategory.SALARY_INCOME.name, walletId = "sb1", walletName = "SBI Savings", entryDateMillis = decMillis),
+            LedgerEntry(id = "e4", title = "Rent", entryType = EntryType.DEBIT_SELAVU.name, amountPaise = 1_500_000L, category = LedgerCategory.OTHER.name, note = "[Category: Rent]", walletId = "sb2", walletName = "HDFC Savings", entryDateMillis = decMillis),
+            LedgerEntry(id = "e5", title = "DMart", entryType = EntryType.DEBIT_SELAVU.name, amountPaise = 300_000L, category = LedgerCategory.GROCERIES.name, walletId = "sb3", walletName = "Axis Savings", entryDateMillis = decMillis),
+            // Credit card bill payment recorded as CONTRA_OFFSET -> must NOT double-count as expense!
+            LedgerEntry(id = "e6", title = "HDFC Card Bill Payment", entryType = EntryType.CONTRA_OFFSET.name, amountPaise = 50_000L, category = LedgerCategory.CONTRA_IOU.name, walletId = "sb1", walletName = "SBI Savings", entryDateMillis = decMillis)
+        )
+
+        val cardsOnly = filterEntriesByAccountSelection(entries, wallets, AnalyticsAccountFilterKeys.CREDIT_CARDS)
+        assertEquals(250_000L, cardsOnly.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise })
+
+        val banksOnly = filterEntriesByAccountSelection(entries, wallets, AnalyticsAccountFilterKeys.SAVINGS_BANKS)
+        assertEquals(1_800_000L, banksOnly.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise })
+        assertEquals(8_000_000L, banksOnly.filter { it.entryTypeEnum == EntryType.CREDIT_VARAVU }.sumOf { it.amountPaise })
+
+        val singleCard = filterEntriesByAccountSelection(entries, wallets, AnalyticsAccountFilterKeys.forWallet("cc1"))
+        assertEquals(1, singleCard.size)
+        assertEquals(50_000L, singleCard.first().amountPaise)
+
+        val summaries = computeAccountSummaries(entries, wallets, CategoryWindow.THIS_MONTH, "2026-12")
+        assertEquals(5, summaries.size)
+        assertEquals(2_050_000L, summaries.sumOf { it.expensePaise })
+        assertEquals(8_000_000L, summaries.sumOf { it.incomePaise })
+        assertEquals(1, summaries.sumOf { it.transferCount })
+
+        val hdfcBank = summaries.first { it.wallet.id == "sb2" }
+        assertEquals("Rent", hdfcBank.categories.first().displayLabel)
     }
 }

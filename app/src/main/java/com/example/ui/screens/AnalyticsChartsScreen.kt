@@ -26,8 +26,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
@@ -71,6 +73,7 @@ import com.example.data.EntryType
 import com.example.data.LedgerCategory
 import com.example.data.LedgerEntry
 import com.example.data.MonthlyBudget
+import com.example.data.WalletType
 import com.example.domain.ContraPaiseEngine
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
@@ -163,7 +166,15 @@ fun AnalyticsChartsScreen(
     BackHandler(onBack = onBack)
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Trend", "Compare", "Items", "Person")
+    var selectedAccountFilterKey by remember { mutableStateOf(AnalyticsAccountFilterKeys.ALL) }
+    val tabTitles = listOf("Trend", "Compare", "Items", "Person", "Accounts")
+
+    val allWallets = remember(data.wallets) { data.wallets.map { it.wallet } }
+    val hasCreditCards = remember(allWallets) { allWallets.any { it.walletTypeEnum == WalletType.CREDIT_CARD } }
+    val hasBanks = remember(allWallets) { allWallets.any { it.walletTypeEnum == WalletType.BANK } }
+    val filteredEntries = remember(data.entries, allWallets, selectedAccountFilterKey) {
+        filterEntriesByAccountSelection(data.entries, allWallets, selectedAccountFilterKey)
+    }
 
     val selfDisplayName = remember(data.profile) {
         data.profile?.displayName?.trim()?.substringBefore(" ")?.takeIf { it.isNotEmpty() } ?: "Self"
@@ -207,7 +218,8 @@ fun AnalyticsChartsScreen(
                                     0 -> Icons.Default.BarChart
                                     1 -> Icons.Default.CompareArrows
                                     2 -> Icons.Default.PieChart
-                                    else -> Icons.Default.Group
+                                    3 -> Icons.Default.Group
+                                    else -> Icons.Default.AccountBalance
                                 },
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
@@ -218,18 +230,82 @@ fun AnalyticsChartsScreen(
                 }
             }
 
+            if (selectedTab != 4 && allWallets.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item(key = "acct_filter_all") {
+                        FilterChip(
+                            selected = selectedAccountFilterKey == AnalyticsAccountFilterKeys.ALL,
+                            onClick = { selectedAccountFilterKey = AnalyticsAccountFilterKeys.ALL },
+                            label = { Text("All Accounts") },
+                            modifier = Modifier.testTag("charts_acct_all")
+                        )
+                    }
+                    if (hasCreditCards) {
+                        item(key = "acct_filter_cards") {
+                            FilterChip(
+                                selected = selectedAccountFilterKey == AnalyticsAccountFilterKeys.CREDIT_CARDS,
+                                onClick = { selectedAccountFilterKey = AnalyticsAccountFilterKeys.CREDIT_CARDS },
+                                leadingIcon = {
+                                    Icon(Icons.Default.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Credit Cards") },
+                                modifier = Modifier.testTag("charts_acct_credit_cards")
+                            )
+                        }
+                    }
+                    if (hasBanks) {
+                        item(key = "acct_filter_banks") {
+                            FilterChip(
+                                selected = selectedAccountFilterKey == AnalyticsAccountFilterKeys.SAVINGS_BANKS,
+                                onClick = { selectedAccountFilterKey = AnalyticsAccountFilterKeys.SAVINGS_BANKS },
+                                leadingIcon = {
+                                    Icon(Icons.Default.AccountBalance, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Savings") },
+                                modifier = Modifier.testTag("charts_acct_savings")
+                            )
+                        }
+                    }
+                    items(allWallets, key = { "acct_filter_${it.id}" }) { wallet ->
+                        val key = AnalyticsAccountFilterKeys.forWallet(wallet.id)
+                        FilterChip(
+                            selected = selectedAccountFilterKey == key,
+                            onClick = { selectedAccountFilterKey = key },
+                            label = { Text(wallet.name, maxLines = 1) },
+                            modifier = Modifier.testTag("charts_acct_wallet_${wallet.id}")
+                        )
+                    }
+                }
+            }
+
             when (selectedTab) {
-                0 -> SpendingTrendTab(entries = data.entries)
-                1 -> PeriodComparisonTab(entries = data.entries)
+                0 -> SpendingTrendTab(entries = filteredEntries)
+                1 -> PeriodComparisonTab(entries = filteredEntries)
                 2 -> CategoriesAndOnlineTab(
-                    entries = data.entries,
+                    entries = filteredEntries,
                     currentMonthKey = data.currentMonthKey
                 )
-                else -> SpendByPersonTab(
-                    entries = data.entries,
+                3 -> SpendByPersonTab(
+                    entries = filteredEntries,
                     budgets = data.budgets.map { it.budget },
                     currentMonthKey = data.currentMonthKey,
                     selfDisplayName = selfDisplayName
+                )
+                else -> AccountsBreakdownTab(
+                    entries = data.entries,
+                    wallets = allWallets,
+                    currentMonthKey = data.currentMonthKey,
+                    activeAccountFilterKey = selectedAccountFilterKey,
+                    onSelectAccountFilter = { newKey ->
+                        selectedAccountFilterKey = newKey
+                        if (newKey != AnalyticsAccountFilterKeys.ALL) {
+                            selectedTab = 2 // Jump right into Items/Categories filtered by that card or savings account!
+                        }
+                    }
                 )
             }
         }
@@ -1225,7 +1301,7 @@ private fun LegendDot(color: Color, label: String) {
 }
 
 @Composable
-private fun MetricMini(label: String, amountPaise: Long, valueColor: Color) {
+internal fun MetricMini(label: String, amountPaise: Long, valueColor: Color) {
     Column {
         Text(
             text = label,
