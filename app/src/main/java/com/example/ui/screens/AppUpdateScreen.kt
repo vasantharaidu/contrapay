@@ -944,8 +944,9 @@ private fun RemoteUpdateStatusBanner(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
+                val canInAppDownload = !latest.isActionsBuild || latest.buildNumber != null
                 Text(
-                    text = if (latest.isActionsBuild) {
+                    text = if (!canInAppDownload) {
                         "A newer workflow build is available. Open GitHub to inspect it or wait for the published release APK."
                     } else {
                         "Downloads directly inside ContraPay and opens Android's update prompt — no browser needed."
@@ -953,7 +954,7 @@ private fun RemoteUpdateStatusBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-                if (!latest.isActionsBuild) {
+                if (canInAppDownload) {
                     Button(
                         onClick = { onStartGitHubInstall(latest) },
                         modifier = Modifier

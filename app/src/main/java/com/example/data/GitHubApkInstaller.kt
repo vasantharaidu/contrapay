@@ -272,7 +272,6 @@ class GitHubApkInstaller(private val appContext: Context) {
         if (!directFromRelease.isNullOrBlank() && AppUpdateManager.isVerifiedContraPayUrl(directFromRelease)) {
             return directFromRelease
         }
-        if (release.isActionsBuild) return null
 
         val probeState = cachedUpdateState ?: UpdateCheckState.UpdateAvailable(
             currentVersion = BuildConfig.VERSION_NAME,
@@ -283,41 +282,33 @@ class GitHubApkInstaller(private val appContext: Context) {
         val resolved = runCatching { AppUpdateManager.fetchLatestShareDownloadInfo(probeState) }.getOrNull()
         if (resolved != null &&
             resolved.isDirectApkFile &&
-            resolved.versionLabel.equals(release.displayVersionLabel, ignoreCase = true) &&
             AppUpdateManager.isVerifiedContraPayUrl(resolved.downloadUrl)
         ) {
             return resolved.downloadUrl
         }
 
-        // Last direct probe using standard release naming conventions
-        val tag = "v${release.normalizedVersion}"
-        val candidateUrls = listOf(
-            "${AppUpdateManager.REPO_BASE_URL}/releases/download/$tag/ContraPay-$tag.apk",
-            "${AppUpdateManager.REPO_BASE_URL}/releases/download/$tag/app-release.apk"
-        )
+        // Direct probe using workflow release naming conventions
+        val basePrefix = AppUpdateManager.normalizeVersion(BuildConfig.VERSION_NAME)
+            .split(".")
+            .take(2)
+            .joinToString(".")
+            .ifBlank { "1.8" }
+        val inferredTags = buildList {
+            if (!release.isActionsBuild) add("v${release.normalizedVersion}")
+            if (release.buildNumber != null) add("v$basePrefix.${release.buildNumber}")
+        }.distinct()
+        val candidateUrls = inferredTags.flatMap { tag ->
+            listOf(
+                "${AppUpdateManager.REPO_BASE_URL}/releases/download/$tag/ContraPay-$tag.apk",
+                "${AppUpdateManager.REPO_BASE_URL}/releases/download/$tag/app-release.apk"
+            )
+        }
         for (candidate in candidateUrls) {
-            if (AppUpdateManager.isVerifiedContraPayUrl(candidate) && isDirectUrlReachable(candidate)) {
+            if (AppUpdateManager.isVerifiedContraPayUrl(candidate) && AppUpdateManager.isUrlReachable(candidate)) {
                 return candidate
             }
         }
         return null
-    }
-
-    private fun isDirectUrlReachable(urlString: String): Boolean {
-        return runCatching {
-            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"
-                instanceFollowRedirects = false
-                connectTimeout = 5000
-                readTimeout = 5000
-                setRequestProperty("User-Agent", "ContraPay-Android/${BuildConfig.VERSION_NAME}")
-            }
-            try {
-                conn.responseCode in 200..399
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault(false)
     }
 
     private suspend fun downloadVerifiedApk(

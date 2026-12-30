@@ -237,12 +237,28 @@ object StatementExpenseParser {
             val normTitle = com.example.data.StatementCategoryStore.normalizeMerchantKey(tx.title)
             val txUpi = tx.payeeUpiId?.lowercase(Locale.US)
 
-            val historyMatch = (txUpi?.let { historyByUpi[it] }) ?: historyByTitle[normTitle]
+            // 1. Explicit user-saved / edited rules always win over older automatic guesses
+            val savedRule = (txUpi?.let { learnedMappings[it] })
+                ?: learnedMappings[normTitle]
+                ?: findPrefixLearnedMatch(normTitle, learnedMappings)
+            if (savedRule != null) {
+                learnedCount++
+                return@map tx.copy(
+                    category = savedRule.baseCategory,
+                    customCategoryName = savedRule.customCategoryName,
+                    categoryReason = "Smart match from your category edit",
+                    learnedFromPast = true
+                )
+            }
+
+            // 2. Fall back to past ledger history (exact UPI, exact merchant, or brand prefix)
+            val historyMatch = (txUpi?.let { historyByUpi[it] })
+                ?: historyByTitle[normTitle]
+                ?: findPrefixHistoryMatch(normTitle, tx.entryType, historyByTitle)
             if (historyMatch != null && historyMatch.first.entryTypeEnum == tx.entryType) {
                 val (prevEntry, prevMonth) = historyMatch
                 val prevCustom = prevEntry.customCategoryName
                 val prevCat = prevEntry.categoryEnum
-                // Upgrade whenever prior history specifies a custom category or differs from default/OTHER
                 if (prevCustom != null || prevCat != LedgerCategory.OTHER || tx.category == LedgerCategory.OTHER) {
                     learnedCount++
                     return@map tx.copy(
@@ -254,26 +270,56 @@ object StatementExpenseParser {
                 }
             }
 
-            val savedRule = (txUpi?.let { learnedMappings[it] }) ?: learnedMappings[normTitle]
-            if (savedRule != null) {
-                learnedCount++
-                return@map tx.copy(
-                    category = savedRule.baseCategory,
-                    customCategoryName = savedRule.customCategoryName,
-                    categoryReason = "Remembered from your last edit",
-                    learnedFromPast = true
-                )
-            }
-
             tx
         }
 
         val hints = if (learnedCount > 0) {
-            summary.parseHints + "Auto-matched $learnedCount transaction(s) from your past category history."
+            summary.parseHints + "Auto-matched $learnedCount transaction(s) from your category history."
         } else {
             summary.parseHints
         }
         return summary.copy(transactions = updated, parseHints = hints)
+    }
+
+    private fun findPrefixLearnedMatch(
+        normTitle: String,
+        learnedMappings: Map<String, com.example.data.LearnedCategoryRule>
+    ): com.example.data.LearnedCategoryRule? {
+        if (normTitle.length < 5 || learnedMappings.isEmpty()) return null
+        return learnedMappings.entries
+            .filter { (k, _) -> k.length >= 5 && !isGenericMerchantKey(k) }
+            .sortedByDescending { it.key.length }
+            .firstOrNull { (k, _) ->
+                normTitle.startsWith("$k ") || k.startsWith("$normTitle ")
+            }
+            ?.value
+    }
+
+    private fun findPrefixHistoryMatch(
+        normTitle: String,
+        entryType: EntryType,
+        historyByTitle: Map<String, Pair<LedgerEntry, String>>
+    ): Pair<LedgerEntry, String>? {
+        if (normTitle.length < 5 || historyByTitle.isEmpty()) return null
+        return historyByTitle.entries
+            .filter { (k, pair) ->
+                k.length >= 5 &&
+                    pair.first.entryTypeEnum == entryType &&
+                    !isGenericMerchantKey(k) &&
+                    (pair.first.customCategoryName != null || pair.first.categoryEnum != LedgerCategory.OTHER)
+            }
+            .sortedByDescending { it.key.length }
+            .firstOrNull { (k, _) ->
+                normTitle.startsWith("$k ") || k.startsWith("$normTitle ")
+            }
+            ?.value
+    }
+
+    private fun isGenericMerchantKey(key: String): Boolean {
+        return key in setOf(
+            "payment", "transfer", "bank transfer", "upi payment", "online order",
+            "self transfer", "bill payment", "cash withdrawal", "credit card"
+        )
     }
 
     fun parseRawBytes(rawBytes: ByteArray, sourceLabel: String = "Uploaded Statement"): StatementAnalysisSummary {

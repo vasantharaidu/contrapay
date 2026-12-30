@@ -541,4 +541,37 @@ class StatementExpenseParserTest {
         val hdfcBank = summaries.first { it.wallet.id == "sb2" }
         assertEquals("Rent", hdfcBank.categories.first().displayLabel)
     }
+
+    @Test
+    fun learnedMappingsOverrideOldHistoryAndSupportPrefixMatching() {
+        val novMillis = StatementExpenseParser.parseFlexibleDateMillis("10/11/2026")!!
+        val oldEntries = listOf(
+            LedgerEntry(
+                id = "old_1",
+                title = "Juice Club",
+                entryType = EntryType.DEBIT_SELAVU.name,
+                amountPaise = 3_700L,
+                category = LedgerCategory.DINING.name,
+                entryDateMillis = novMillis
+            )
+        )
+        // User changed category post-upload to a new custom category "Juice & Snacks"
+        val learnedMappings = mapOf(
+            "juice club" to LearnedCategoryRule(
+                baseCategory = LedgerCategory.OTHER,
+                customCategoryName = "Juice & Snacks"
+            )
+        )
+        val csv = """
+            Date,Narration,Debit,Credit
+            05/12/2026,UPI/DR/7001/JUICE CLUB SRINIVASAN/juice@okaxis,37.00,
+        """.trimIndent()
+
+        val parsed = StatementExpenseParser.parseTextContent(csv, "dec_gpay.csv")
+        val smart = StatementExpenseParser.applySmartCategoriesFromHistory(parsed, oldEntries, learnedMappings)
+
+        val item = smart.transactions.single()
+        assertEquals("Juice & Snacks", item.effectiveCategoryLabel)
+        assertTrue(item.learnedFromPast)
+    }
 }

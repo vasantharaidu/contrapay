@@ -989,6 +989,41 @@ class ContraPayRepository(
         }
     }
 
+    suspend fun updateEntryCategoriesBatch(
+        userId: String,
+        updates: List<Triple<String, LedgerCategory, String?>>
+    ): Result<Int> {
+        val path = "users/$userId/entries"
+        return try {
+            val uid = requireUserId(userId)
+            val valid = updates.filter { it.first.isNotBlank() }
+            if (valid.isEmpty()) return Result.success(0)
+            val col = userDoc(uid).collection("entries")
+            var updatedCount = 0
+            valid.chunked(180).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (entryId, category, note) ->
+                    batch.update(
+                        col.document(entryId),
+                        mapOf(
+                            "category" to category.name,
+                            "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
+                            "updatedAt" to serverTimestampValue()
+                        )
+                    )
+                    updatedCount++
+                }
+                batch.commit().await()
+            }
+            Result.success(updatedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     /**
      * Marks open IOU entries for a contact as AWAITING_CONFIRMATION (after UPI/WhatsApp link is launched)
      * without prematurely marking them SETTLED.

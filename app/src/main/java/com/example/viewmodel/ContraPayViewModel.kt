@@ -577,6 +577,11 @@ class ContraPayViewModel(
         receiptPath: String? = null
     ) {
         viewModelScope.launch {
+            val allEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+            val previousEntry = existingEntryId?.let { id -> allEntries.firstOrNull { it.id == id } }
+            val customCat = com.example.data.StatementEntryMeta.extractCustomCategory(note)
+            val newEffectiveCategory = customCat ?: category.displayName
+
             val result = if (existingEntryId.isNullOrBlank()) {
                 repository.addEntry(
                     userId = currentUserId,
@@ -619,9 +624,75 @@ class ContraPayViewModel(
                     receiptPath = receiptPath
                 )
             }
-            result
-                .onSuccess { _toastMessage.value = if (existingEntryId == null) "Entry recorded" else "Entry updated" }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save entry" }
+
+            if (result.isSuccess) {
+                var syncedCount = 0
+                if (entryType != EntryType.CONTRA_OFFSET) {
+                    val store = categoryStoreRef
+                    if (store != null) {
+                        store.saveMerchantMapping(currentUserId, title, category, customCat)
+                        val upiId = Regex("""[a-zA-Z0-9._-]+@[a-zA-Z]{2,}""")
+                            .find(note.orEmpty())
+                            ?.value
+                        if (!upiId.isNullOrBlank()) {
+                            store.saveMerchantMapping(currentUserId, upiId, category, customCat)
+                        }
+                    }
+
+                    // If editing after upload/import and category changed, smart-update matching entries for the same merchant
+                    val categoryChanged = previousEntry != null && (
+                        previousEntry.categoryEnum != category ||
+                            !previousEntry.customCategoryName.equals(customCat, ignoreCase = true)
+                        )
+                    if (categoryChanged && previousEntry != null) {
+                        val normTitle = com.example.data.StatementCategoryStore.normalizeMerchantKey(title)
+                        val prevLabel = previousEntry.effectiveCategoryLabel
+                        if (normTitle.length >= 3) {
+                            val matchingUpdates = allEntries.mapNotNull { candidate ->
+                                val isSettledContra = candidate.settlementStatusEnum == SettlementStatus.SETTLED &&
+                                    !candidate.isImported &&
+                                    candidate.contactId != null
+                                val sameMerchant = com.example.data.StatementCategoryStore.normalizeMerchantKey(candidate.title) == normTitle
+                                val eligibleCategory = candidate.isImported ||
+                                    candidate.categoryEnum == LedgerCategory.OTHER ||
+                                    candidate.effectiveCategoryLabel.equals(prevLabel, ignoreCase = true)
+                                val alreadyTarget = candidate.categoryEnum == category &&
+                                    candidate.customCategoryName.equals(customCat, ignoreCase = true)
+
+                                if (candidate.id != existingEntryId &&
+                                    !isSettledContra &&
+                                    candidate.entryTypeEnum == entryType &&
+                                    sameMerchant &&
+                                    eligibleCategory &&
+                                    !alreadyTarget
+                                ) {
+                                    val updatedNote = com.example.data.StatementEntryMeta.formatTaggedNote(
+                                        importSourceLabel = candidate.importSourceLabel,
+                                        customCategoryName = customCat,
+                                        bodyNote = candidate.cleanUserNote
+                                    )
+                                    Triple(candidate.id, category, updatedNote)
+                                } else {
+                                    null
+                                }
+                            }
+                            if (matchingUpdates.isNotEmpty()) {
+                                syncedCount = repository.updateEntryCategoriesBatch(currentUserId, matchingUpdates)
+                                    .getOrDefault(0)
+                            }
+                        }
+                    }
+                }
+
+                _toastMessage.value = when {
+                    syncedCount > 0 ->
+                        "Updated & smart-applied '$newEffectiveCategory' to $syncedCount matching entries"
+                    existingEntryId == null -> "Entry recorded"
+                    else -> "Entry updated"
+                }
+            } else {
+                _toastMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Failed to save entry"
+            }
         }
     }
 

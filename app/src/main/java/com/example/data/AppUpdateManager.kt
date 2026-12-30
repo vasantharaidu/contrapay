@@ -402,9 +402,14 @@ object AppUpdateManager {
         }
 
         val latestCandidate = (cachedState as? UpdateCheckState.UpdateAvailable)?.latestRelease
-        if (latestCandidate != null && !latestCandidate.isActionsBuild) {
-            val tag = "v${latestCandidate.normalizedVersion}"
-            val expectedApkUrl = "$REPO_BASE_URL/releases/download/$tag/ContraPay-$tag.apk"
+        if (latestCandidate != null) {
+            val inferredTag = if (latestCandidate.isActionsBuild && latestCandidate.buildNumber != null) {
+                val basePrefix = normalizeVersion(currentInstalledVersion()).split(".").take(2).joinToString(".").ifBlank { "1.8" }
+                "v$basePrefix.${latestCandidate.buildNumber}"
+            } else {
+                "v${latestCandidate.normalizedVersion}"
+            }
+            val expectedApkUrl = "$REPO_BASE_URL/releases/download/$inferredTag/ContraPay-$inferredTag.apk"
             if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
                 return@withContext ShareDownloadInfo(
                     downloadUrl = expectedApkUrl,
@@ -440,13 +445,31 @@ object AppUpdateManager {
         )
     }
 
-    private fun isUrlReachable(urlString: String): Boolean {
-        return runCatching {
+    internal fun isUrlReachable(urlString: String): Boolean {
+        val headOk = runCatching {
             val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
                 instanceFollowRedirects = false
                 connectTimeout = 5000
                 readTimeout = 5000
+                setRequestProperty("User-Agent", "ContraPay-Android/${BuildConfig.VERSION_NAME}")
+            }
+            try {
+                conn.responseCode in 200..399
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+        if (headOk) return true
+
+        // Fallback to 1-byte Range GET in case proxy/CDN rejects HEAD
+        return runCatching {
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("Range", "bytes=0-0")
                 setRequestProperty("User-Agent", "ContraPay-Android/${BuildConfig.VERSION_NAME}")
             }
             try {

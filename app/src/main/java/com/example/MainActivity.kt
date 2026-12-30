@@ -898,7 +898,8 @@ private fun AuthenticatedContraPayShell(
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
                     val latestTag = result.latestRelease.normalizedVersion
-                    val canDirectDownload = !result.latestRelease.isActionsBuild
+                    val canDirectDownload = !result.latestRelease.isActionsBuild ||
+                        result.latestRelease.buildNumber != null
                     if (isAutoLaunch) {
                         if (!hasPlayFlow && !isPlayManagedUpToDate && latestTag != updatePrefs.dismissedVersionTag) {
                             if (updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE &&
@@ -918,7 +919,19 @@ private fun AuthenticatedContraPayShell(
                             }
                         }
                     } else if (!hasPlayFlow && !isPlayManagedUpToDate) {
-                        viewModel.showMessage("Update ready: ContraPay ${result.latestRelease.displayVersionLabel}")
+                        if (updatePrefs.installMode == InAppUpdateMode.AUTOMATIC_IMMEDIATE &&
+                            canDirectDownload &&
+                            !gitHubApkInstaller.isBusy()
+                        ) {
+                            viewModel.showMessage("Downloading ContraPay ${result.latestRelease.displayVersionLabel} inside app…")
+                            gitHubApkInstaller.startDownloadAndInstall(
+                                release = result.latestRelease,
+                                cachedUpdateState = result,
+                                onStatusMessage = { msg -> viewModel.showMessage(msg) }
+                            )
+                        } else {
+                            viewModel.showMessage("Update ready: ContraPay ${result.latestRelease.displayVersionLabel}")
+                        }
                     }
                 }
                 is UpdateCheckState.UpToDate -> {
@@ -1758,7 +1771,8 @@ private fun AuthenticatedContraPayShell(
     val availableUpdate = updateCheckState as? UpdateCheckState.UpdateAvailable
     val playReadyState = playUpdateState as? PlayInAppUpdateState.ReadyToUpdate
     val playReady = playReadyState != null
-    val canInAppGitHubInstall = availableUpdate != null && !availableUpdate.latestRelease.isActionsBuild
+    val canInAppGitHubInstall = availableUpdate != null &&
+        (!availableUpdate.latestRelease.isActionsBuild || availableUpdate.latestRelease.buildNumber != null)
     val dialogRelease = availableUpdate?.latestRelease ?: playReadyState?.let {
         com.example.data.AppReleaseNote(
             versionName = BuildConfig.VERSION_NAME,

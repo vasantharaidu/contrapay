@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,6 +38,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -50,6 +55,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,6 +85,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -214,6 +221,9 @@ fun NewEntrySheet(
     var spentByName by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(existingEntry?.spentByName ?: "")
     }
+    var showCustomPersonInput by remember(existingEntry?.id) {
+        mutableStateOf(false)
+    }
     var receiptPath by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(existingEntry?.receiptPath ?: prefilledDraft?.receiptPath)
     }
@@ -221,6 +231,14 @@ fun NewEntrySheet(
     var showFullReceiptDialog by remember { mutableStateOf(false) }
     var note by remember(existingEntry?.id, prefilledDraft) {
         mutableStateOf(existingEntry?.cleanUserNote ?: prefilledDraft?.note ?: "")
+    }
+    var showMoreDetails by remember(existingEntry?.id, preselectedContact, prefilledDraft) {
+        mutableStateOf(
+            preselectedContact != null ||
+                existingEntry?.contactId != null ||
+                existingEntry?.entryTypeEnum == EntryType.CONTRA_OFFSET ||
+                prefilledDraft?.receiptPath != null
+        )
     }
     var entryDateMillis by remember(existingEntry?.id, prefilledDraft, preselectedBudget?.id) {
         val defaultMillis = when {
@@ -281,6 +299,8 @@ fun NewEntrySheet(
             }
         }
     }
+    val hasCustomSpentByValue = spentByName.isNotBlank() &&
+        personPresets.none { it.equals(spentByName.trim(), ignoreCase = true) }
 
     // Zero-permission Android Photo Picker for attaching bill photo
     val billPhotoPickerLauncher = rememberLauncherForActivityResult(
@@ -335,6 +355,16 @@ fun NewEntrySheet(
         ReceiptAttachmentStore.loadBitmap(receiptPath, maxDimension = 540)
     }
 
+    val moreSummaryParts = remember(spentByName, selectedContact, selectedBudget, receiptPath, note) {
+        buildList {
+            if (spentByName.isNotBlank()) add("By ${spentByName.trim()}")
+            if (selectedContact != null) add("Contra: ${selectedContact!!.name}")
+            if (selectedBudget != null) add(selectedBudget!!.displayTitle)
+            if (!receiptPath.isNullOrBlank()) add("Bill attached")
+            if (note.isNotBlank()) add("Note added")
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -343,185 +373,297 @@ fun NewEntrySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Compact pinned top header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (existingEntry == null) "Record Cashbook Entry" else "Edit Ledger Entry",
-                    style = MaterialTheme.typography.titleLarge
+                    text = if (existingEntry == null) "Add Expense / Entry" else "Edit Entry",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
                 )
-                if (parsedPaise != null && parsedPaise > 0L) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (existingEntry == null && onOpenScanner != null) {
+                        FilledTonalButton(
+                            onClick = onOpenScanner,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("entry_sheet_scan_button")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (prefilledDraft != null) "Re-scan" else "Scan Bill", maxLines = 1)
+                        }
+                    } else if (parsedPaise != null && parsedPaise > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = ContraPaiseEngine.formatInr(parsedPaise),
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Scrollable core fields (always cleanly aligned, secondary options tucked below)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (existingEntry?.importSourceLabel != null) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("entry_import_source_banner")
                     ) {
-                        Text(
-                            text = ContraPaiseEngine.formatInr(parsedPaise),
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AccountBalance,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "${existingEntry.importSourceLabel} • Category edits teach Smart Rules",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-            }
 
-            if (existingEntry == null && onOpenScanner != null) {
-                FilledTonalButton(
-                    onClick = onOpenScanner,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("entry_sheet_scan_button")
-                ) {
-                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (prefilledDraft != null) "Re-scan UPI QR or Bill Receipt" else "Scan UPI QR or Bill to Auto-Fill & Attach"
-                    )
-                }
-            }
-
-            if (existingEntry?.importSourceLabel != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("entry_import_source_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                if (isLockedSettled) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.receivableContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            Icons.Default.AccountBalance,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "${existingEntry.importSourceLabel} • Editable & deletable",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = tokens.receivableAccent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Settled Contra entry — locked from edits to keep double-entry accurate. You can view its bill or delete it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.receivableAccent
+                            )
+                        }
                     }
                 }
-            }
 
-            if (isLockedSettled) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = tokens.receivableContainer,
-                    modifier = Modifier.fillMaxWidth()
+                // Compact 3-segment Entry Type selector
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = tokens.receivableAccent, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = "This entry is verified as Settled and locked from edits to preserve double-entry integrity. You can still view its attached bill or delete it.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.receivableAccent
-                        )
-                    }
-                }
-            }
-
-            // Large top INR input
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it },
-                enabled = !isLockedSettled,
-                label = { Text("Amount (INR • exact paise)") },
-                prefix = {
-                    Text(
-                        "₹ ",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                textStyle = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("entry_amount_input")
-            )
-
-            // Entry Type (Credit / Varavu, Debit / Selavu, Contra Offset)
-            Text("Entry Type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                EntryType.entries.forEach { type ->
-                    FilterChip(
-                        selected = entryType == type,
-                        onClick = {
-                            if (!isLockedSettled) {
-                                entryType = type
-                                if (type == EntryType.CREDIT_VARAVU && category == LedgerCategory.GROCERIES) {
-                                    category = LedgerCategory.SALARY_INCOME
-                                } else if (type == EntryType.CONTRA_OFFSET) {
-                                    category = LedgerCategory.CONTRA_IOU
-                                    if (contraDirection == ContraDirection.NONE) {
-                                        contraDirection = ContraDirection.THEY_OWE_YOU
+                    EntryType.entries.forEach { type ->
+                        FilterChip(
+                            selected = entryType == type,
+                            onClick = {
+                                if (!isLockedSettled) {
+                                    entryType = type
+                                    if (type == EntryType.CREDIT_VARAVU && category == LedgerCategory.GROCERIES) {
+                                        category = LedgerCategory.SALARY_INCOME
+                                        customCategoryName = null
+                                    } else if (type == EntryType.CONTRA_OFFSET) {
+                                        category = LedgerCategory.CONTRA_IOU
+                                        customCategoryName = null
+                                        showMoreDetails = true
+                                        if (contraDirection == ContraDirection.NONE) {
+                                            contraDirection = ContraDirection.THEY_OWE_YOU
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        label = { Text(type.labelFor(language), maxLines = 1) },
-                        modifier = Modifier.weight(1f)
-                    )
+                            },
+                            label = {
+                                Text(
+                                    text = type.labelFor(language),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        )
+                    }
                 }
-            }
 
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                enabled = !isLockedSettled,
-                label = { Text("Title / Description") },
-                placeholder = { Text("e.g. Chicken 1 kg, Veg, Amazon Order, Split Dinner") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("entry_title_input")
-            )
+                // Amount + Title closely paired
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it; errorText = null },
+                    enabled = !isLockedSettled,
+                    label = { Text("Amount (INR)") },
+                    prefix = {
+                        Text(
+                            "₹ ",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("entry_amount_input")
+                )
 
-            if (autoGroupedItem != null && entryType == EntryType.DEBIT_SELAVU) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 2.dp)
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it; errorText = null },
+                    enabled = !isLockedSettled,
+                    label = { Text("Title / Merchant") },
+                    placeholder = { Text("e.g. Chicken 1 kg, Swiggy, Amazon, Electricity") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("entry_title_input")
+                )
+
+                if (autoGroupedItem != null &&
+                    entryType == EntryType.DEBIT_SELAVU &&
+                    !autoGroupedItem.equals(title.trim(), ignoreCase = true)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Label,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Auto-grouped item category: $autoGroupedItem",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Label,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Grouped item: $autoGroupedItem",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-            }
 
-            // Editable Date & Time Selector
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Category header with direct 1-tap + Add Category button
+                val allCustomCategories = remember(customCategories, customCategoryName) {
+                    buildList {
+                        addAll(customCategories)
+                        val cur = customCategoryName?.trim()
+                        if (!cur.isNullOrEmpty() && none { it.equals(cur, ignoreCase = true) }) {
+                            add(cur)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Category",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!isLockedSettled && onAddCustomCategory != null) {
+                        TextButton(
+                            onClick = {
+                                newCategoryDraft = ""
+                                showAddCategoryDialog = true
+                            },
+                            modifier = Modifier.testTag("entry_add_custom_category_chip")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Category")
+                        }
+                    }
+                }
+                // Put user's custom categories right at the front so they require 0 horizontal scrolling
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(allCustomCategories, key = { "custom_$it" }) { customName ->
+                        FilterChip(
+                            selected = customCategoryName.equals(customName, ignoreCase = true),
+                            onClick = {
+                                if (!isLockedSettled) {
+                                    category = LedgerCategory.OTHER
+                                    customCategoryName = customName
+                                }
+                            },
+                            label = { Text(customName) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("entry_custom_cat_$customName")
+                        )
+                    }
+                    items(LedgerCategory.entries) { cat ->
+                        FilterChip(
+                            selected = customCategoryName == null && category == cat,
+                            onClick = {
+                                if (!isLockedSettled) {
+                                    category = cat
+                                    customCategoryName = null
+                                }
+                            },
+                            label = { Text(cat.displayName) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                // Account Wallet
+                if (wallets.isNotEmpty()) {
+                    Text(
+                        text = "Account / Card",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(wallets, key = { it.id }) { wallet ->
+                            FilterChip(
+                                selected = selectedWallet?.id == wallet.id,
+                                onClick = { if (!isLockedSettled) selectedWallet = wallet },
+                                label = { Text(wallet.name) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Compact Date & Time Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -529,11 +671,12 @@ fun NewEntrySheet(
                 ) {
                     Text(
                         text = "Date & Time",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (!isLockedSettled) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
                                 onClick = { entryDateMillis = System.currentTimeMillis() },
                                 modifier = Modifier.testTag("entry_date_now_chip")
@@ -594,397 +737,466 @@ fun NewEntrySheet(
                         )
                     }
                 }
-            }
 
-            // Categories (built-in + custom + add option)
-            Text("Category", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            val allCustomCategories = remember(customCategories, customCategoryName) {
-                buildList {
-                    addAll(customCategories)
-                    val cur = customCategoryName?.trim()
-                    if (!cur.isNullOrEmpty() && none { it.equals(cur, ignoreCase = true) }) {
-                        add(cur)
-                    }
-                }
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(LedgerCategory.entries) { cat ->
-                    FilterChip(
-                        selected = customCategoryName == null && category == cat,
-                        onClick = {
-                            if (!isLockedSettled) {
-                                category = cat
-                                customCategoryName = null
-                            }
-                        },
-                        label = { Text(cat.displayName) }
-                    )
-                }
-                items(allCustomCategories, key = { "custom_$it" }) { customName ->
-                    FilterChip(
-                        selected = customCategoryName.equals(customName, ignoreCase = true),
-                        onClick = {
-                            if (!isLockedSettled) {
-                                category = LedgerCategory.OTHER
-                                customCategoryName = customName
-                            }
-                        },
-                        label = { Text(customName) },
-                        modifier = Modifier.testTag("entry_custom_cat_$customName")
-                    )
-                }
-                if (!isLockedSettled && onAddCustomCategory != null) {
-                    item(key = "add_custom_category_chip") {
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                newCategoryDraft = ""
-                                showAddCategoryDialog = true
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("Add Category") },
-                            modifier = Modifier.testTag("entry_add_custom_category_chip")
-                        )
-                    }
-                }
-            }
-
-            // Spent By (Person in Budget / Household) for who spent more or less analytics
-            if (entryType == EntryType.DEBIT_SELAVU) {
-                Text(
-                    text = "Spent By (Person in Budget)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(personPresets) { person ->
-                        FilterChip(
-                            selected = spentByName.equals(person, ignoreCase = true),
-                            onClick = {
-                                if (!isLockedSettled) {
-                                    spentByName = if (spentByName.equals(person, ignoreCase = true)) "" else person
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text(person) }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = spentByName,
-                    onValueChange = { spentByName = it.take(60) },
-                    enabled = !isLockedSettled,
-                    label = { Text("Person Name (for Who Spent More / Less)") },
-                    placeholder = { Text("Leave blank for Self, or type e.g. Priya, Arjun, Mom") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("entry_spent_by_input")
-                )
-            }
-
-            // Account Wallets
-            if (wallets.isNotEmpty()) {
-                Text("Account Wallet", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(wallets, key = { it.id }) { wallet ->
-                        FilterChip(
-                            selected = selectedWallet?.id == wallet.id,
-                            onClick = { if (!isLockedSettled) selectedWallet = wallet },
-                            label = { Text(wallet.name) }
-                        )
-                    }
-                }
-            }
-
-            // Optional Contra Contact & IOU Direction
-            if (contacts.isNotEmpty()) {
-                Text("Contra Contact (Optional)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedContact == null,
-                            onClick = {
-                                if (!isLockedSettled) {
-                                    selectedContact = null
-                                    contraDirection = ContraDirection.NONE
-                                }
-                            },
-                            label = { Text("None") }
-                        )
-                    }
-                    items(contacts, key = { it.id }) { contact ->
-                        FilterChip(
-                            selected = selectedContact?.id == contact.id,
-                            onClick = {
-                                if (!isLockedSettled) {
-                                    selectedContact = contact
-                                    if (contraDirection == ContraDirection.NONE) {
-                                        contraDirection = ContraDirection.THEY_OWE_YOU
-                                    }
-                                }
-                            },
-                            label = { Text(contact.name) }
-                        )
-                    }
-                }
-
-                if (selectedContact != null) {
-                    Text("Mutual IOU Direction", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(ContraDirection.THEY_OWE_YOU, ContraDirection.YOU_OWE_THEM).forEach { dir ->
-                            FilterChip(
-                                selected = contraDirection == dir,
-                                onClick = { if (!isLockedSettled) contraDirection = dir },
-                                label = { Text(dir.displayName, maxLines = 1) },
+                // Quick preview chip if a receipt is already attached even while More Details is collapsed
+                if (!showMoreDetails && receiptThumbnail != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.receivableContainer.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showFullReceiptDialog = true }
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Receipt, contentDescription = null, tint = tokens.receivableAccent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Bill Receipt Attached • Tap to View",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tokens.receivableAccent,
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
-            }
 
-            // Optional Budget / Occasion Tag (Marriage, Trip, Festival, Monthly, Weekly)
-            if (entryType == EntryType.DEBIT_SELAVU && activeBudgets.isNotEmpty()) {
-                Text(
-                    text = "Link to Budget / Occasion (Optional)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedBudget == null,
-                            onClick = { if (!isLockedSettled) selectedBudget = null },
-                            label = { Text("Auto by Category") }
-                        )
-                    }
-                    items(activeBudgets, key = { it.id }) { budget ->
-                        val suffix = when (budget.budgetPeriodEnum) {
-                            BudgetPeriod.OCCASION -> budget.occasionTypeEnum.displayName.substringBefore(" ")
-                            BudgetPeriod.WEEKLY -> "Weekly"
-                            BudgetPeriod.MONTHLY -> budget.monthKey
-                        }
-                        FilterChip(
-                            selected = selectedBudget?.id == budget.id,
-                            onClick = {
-                                if (!isLockedSettled) {
-                                    selectedBudget = budget
-                                    category = budget.categoryEnum
-                                }
-                            },
-                            label = { Text("${budget.displayTitle} ($suffix)") }
-                        )
-                    }
-                }
-            }
-
-            // Attach Bill / Receipt Photo Section
-            Text(
-                text = "Bill / Receipt Attachment (Optional)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, tokens.cardBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                // Collapsible Secondary Options (Person, Note, Budget, Contra Contact, Receipt)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, tokens.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (receiptThumbnail != null) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { showMoreDetails = !showMoreDetails }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("entry_more_options_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Image(
-                                bitmap = receiptThumbnail.asImageBitmap(),
-                                contentDescription = "Attached bill receipt preview",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showFullReceiptDialog = true }
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Receipt,
-                                        contentDescription = null,
-                                        tint = tokens.receivableAccent,
-                                        modifier = Modifier.size(16.dp)
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "More Details (Optional)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "Bill Receipt Attached",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = tokens.receivableAccent
+                                        text = if (moreSummaryParts.isNotEmpty()) {
+                                            moreSummaryParts.joinToString(" • ")
+                                        } else {
+                                            "Person, Budget, Contra Contact, Bill, Note"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (moreSummaryParts.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    TextButton(
-                                        onClick = { showFullReceiptDialog = true },
-                                        modifier = Modifier.testTag("view_attached_bill_button")
-                                    ) {
-                                        Text("View Bill")
+                            }
+                            Icon(
+                                imageVector = if (showMoreDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showMoreDetails) "Collapse optional fields" else "Expand optional fields"
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showMoreDetails) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HorizontalDivider(color = tokens.cardBorder)
+
+                                // Spent By (Person in Budget)
+                                if (entryType == EntryType.DEBIT_SELAVU) {
+                                    Text(
+                                        text = "Spent By (Person in Budget)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(personPresets) { person ->
+                                            FilterChip(
+                                                selected = spentByName.equals(person, ignoreCase = true),
+                                                onClick = {
+                                                    if (!isLockedSettled) {
+                                                        spentByName = if (spentByName.equals(person, ignoreCase = true)) "" else person
+                                                        showCustomPersonInput = false
+                                                    }
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                },
+                                                label = { Text(person) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                        if (!isLockedSettled) {
+                                            item(key = "spent_by_other") {
+                                                FilterChip(
+                                                    selected = showCustomPersonInput || hasCustomSpentByValue,
+                                                    onClick = { showCustomPersonInput = !showCustomPersonInput },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    },
+                                                    label = { Text("Other") },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("entry_spent_by_other_chip")
+                                                )
+                                            }
+                                        }
                                     }
-                                    if (!isLockedSettled) {
-                                        TextButton(
-                                            onClick = { receiptPath = null },
-                                            modifier = Modifier.testTag("remove_attached_bill_button")
+                                    if (showCustomPersonInput || hasCustomSpentByValue) {
+                                        OutlinedTextField(
+                                            value = spentByName,
+                                            onValueChange = { spentByName = it.take(60) },
+                                            enabled = !isLockedSettled,
+                                            label = { Text("Custom Person Name") },
+                                            placeholder = { Text("e.g. Priya, Arjun") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("entry_spent_by_input")
+                                        )
+                                    }
+                                }
+
+                                // Optional Note
+                                OutlinedTextField(
+                                    value = note,
+                                    onValueChange = { note = it },
+                                    enabled = !isLockedSettled,
+                                    label = { Text("Note (optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                // Optional Budget / Occasion Tag
+                                if (entryType == EntryType.DEBIT_SELAVU && activeBudgets.isNotEmpty()) {
+                                    Text(
+                                        text = "Link to Budget / Occasion",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        item {
+                                            FilterChip(
+                                                selected = selectedBudget == null,
+                                                onClick = { if (!isLockedSettled) selectedBudget = null },
+                                                label = { Text("Auto by Category") },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                        items(activeBudgets, key = { it.id }) { budget ->
+                                            val suffix = when (budget.budgetPeriodEnum) {
+                                                BudgetPeriod.OCCASION -> budget.occasionTypeEnum.displayName.substringBefore(" ")
+                                                BudgetPeriod.WEEKLY -> "Weekly"
+                                                BudgetPeriod.MONTHLY -> budget.monthKey
+                                            }
+                                            FilterChip(
+                                                selected = selectedBudget?.id == budget.id,
+                                                onClick = {
+                                                    if (!isLockedSettled) {
+                                                        selectedBudget = budget
+                                                        category = budget.categoryEnum
+                                                        customCategoryName = null
+                                                    }
+                                                },
+                                                label = { Text("${budget.displayTitle} ($suffix)") },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Optional Contra Contact & IOU Direction
+                                if (contacts.isNotEmpty()) {
+                                    Text(
+                                        text = "Contra Contact (Split / IOU)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        item {
+                                            FilterChip(
+                                                selected = selectedContact == null,
+                                                onClick = {
+                                                    if (!isLockedSettled) {
+                                                        selectedContact = null
+                                                        contraDirection = ContraDirection.NONE
+                                                    }
+                                                },
+                                                label = { Text("None") },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                        items(contacts, key = { it.id }) { contact ->
+                                            FilterChip(
+                                                selected = selectedContact?.id == contact.id,
+                                                onClick = {
+                                                    if (!isLockedSettled) {
+                                                        selectedContact = contact
+                                                        if (contraDirection == ContraDirection.NONE) {
+                                                            contraDirection = ContraDirection.THEY_OWE_YOU
+                                                        }
+                                                    }
+                                                },
+                                                label = { Text(contact.name) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (selectedContact != null) {
+                                        Text(
+                                            text = "Mutual IOU Direction",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf(ContraDirection.THEY_OWE_YOU, ContraDirection.YOU_OWE_THEM).forEach { dir ->
+                                                FilterChip(
+                                                    selected = contraDirection == dir,
+                                                    onClick = { if (!isLockedSettled) contraDirection = dir },
+                                                    label = { Text(dir.displayName, maxLines = 1) },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Bill / Receipt Photo Section
+                                Text(
+                                    text = "Bill / Receipt Attachment",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (receiptThumbnail != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Image(
+                                            bitmap = receiptThumbnail.asImageBitmap(),
+                                            contentDescription = "Attached bill receipt preview",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { showFullReceiptDialog = true }
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Text("Remove", color = MaterialTheme.colorScheme.error)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Receipt,
+                                                    contentDescription = null,
+                                                    tint = tokens.receivableAccent,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Bill Receipt Attached",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = tokens.receivableAccent
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                TextButton(
+                                                    onClick = { showFullReceiptDialog = true },
+                                                    modifier = Modifier.testTag("view_attached_bill_button")
+                                                ) {
+                                                    Text("View Bill")
+                                                }
+                                                if (!isLockedSettled) {
+                                                    TextButton(
+                                                        onClick = { receiptPath = null },
+                                                        modifier = Modifier.testTag("remove_attached_bill_button")
+                                                    ) {
+                                                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (!receiptPath.isNullOrBlank()) {
+                                    Text(
+                                        text = "Bill was attached on another device (local photo file not on this device).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (!isLockedSettled) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val granted = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.CAMERA
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (granted) {
+                                                    launchCameraCapture()
+                                                } else {
+                                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("attach_bill_camera_button")
+                                        ) {
+                                            Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Snap Bill", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                billPhotoPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("attach_bill_gallery_button")
+                                        ) {
+                                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Pick Photo", maxLines = 1)
                                         }
                                     }
                                 }
                             }
                         }
-                    } else if (!receiptPath.isNullOrBlank()) {
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+
+            // Sticky Bottom Action Bar — always visible with zero scrolling!
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (errorText != null) {
                         Text(
-                            text = "Bill was attached on another device (local photo file not on this device).",
+                            text = errorText!!,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
-
-                    if (!isLockedSettled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (existingEntry != null) {
                             OutlinedButton(
+                                onClick = { onDelete(existingEntry.id) },
+                                modifier = Modifier
+                                    .height(50.dp)
+                                    .testTag("delete_entry_button")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete entry", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete")
+                            }
+                        }
+                        if (!isLockedSettled) {
+                            Button(
                                 onClick = {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.CAMERA
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) {
-                                        launchCameraCapture()
-                                    } else {
-                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    val wallet = selectedWallet
+                                    val paise = ContraPaiseEngine.parseInrToPaise(amountText)
+                                    when {
+                                        paise == null || paise <= 0L -> errorText = "Enter a valid INR amount greater than ₹0.00"
+                                        title.isBlank() -> errorText = "Enter an entry title"
+                                        wallet == null -> errorText = "Select an account wallet"
+                                        else -> {
+                                            val status = existingEntry?.settlementStatusEnum ?: if (selectedContact != null && contraDirection != ContraDirection.NONE) {
+                                                SettlementStatus.PAYMENT_REQUESTED
+                                            } else {
+                                                SettlementStatus.NONE
+                                            }
+                                            onSave(
+                                                existingEntry?.id,
+                                                title.trim(),
+                                                entryType,
+                                                paise,
+                                                category,
+                                                wallet,
+                                                selectedContact,
+                                                if (selectedContact != null) contraDirection else ContraDirection.NONE,
+                                                status,
+                                                StatementEntryMeta.formatTaggedNote(
+                                                    importSourceLabel = existingEntry?.importSourceLabel,
+                                                    customCategoryName = customCategoryName,
+                                                    bodyNote = note
+                                                ),
+                                                entryDateMillis,
+                                                if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.id else null,
+                                                if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null,
+                                                if (entryType == EntryType.DEBIT_SELAVU) spentByName.trim().takeIf { it.isNotEmpty() } else null,
+                                                receiptPath?.takeIf { it.isNotBlank() }
+                                            )
+                                        }
                                     }
                                 },
+                                shape = RoundedCornerShape(tokens.cornerRadius),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("attach_bill_camera_button")
+                                    .height(50.dp)
+                                    .testTag("save_entry_button")
                             ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Snap Bill", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    billPhotoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("attach_bill_gallery_button")
-                            ) {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Pick Photo", maxLines = 1)
+                                Text(
+                                    text = if (existingEntry == null) "Save Entry" else "Update Entry",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
                 }
             }
-
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                enabled = !isLockedSettled,
-                label = { Text("Note (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (errorText != null) {
-                Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (existingEntry != null) {
-                    OutlinedButton(
-                        onClick = { onDelete(existingEntry.id) },
-                        modifier = Modifier
-                            .height(50.dp)
-                            .testTag("delete_entry_button")
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete entry", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Delete")
-                    }
-                }
-                if (!isLockedSettled) {
-                    Button(
-                        onClick = {
-                            val wallet = selectedWallet
-                            val paise = ContraPaiseEngine.parseInrToPaise(amountText)
-                            when {
-                                paise == null || paise <= 0L -> errorText = "Enter a valid INR amount greater than ₹0.00"
-                                title.isBlank() -> errorText = "Enter an entry title"
-                                wallet == null -> errorText = "Select an account wallet"
-                                else -> {
-                                    val status = existingEntry?.settlementStatusEnum ?: if (selectedContact != null && contraDirection != ContraDirection.NONE) {
-                                        SettlementStatus.PAYMENT_REQUESTED
-                                    } else {
-                                        SettlementStatus.NONE
-                                    }
-                                    onSave(
-                                        existingEntry?.id,
-                                        title.trim(),
-                                        entryType,
-                                        paise,
-                                        category,
-                                        wallet,
-                                        selectedContact,
-                                        if (selectedContact != null) contraDirection else ContraDirection.NONE,
-                                        status,
-                                        StatementEntryMeta.formatTaggedNote(
-                                            importSourceLabel = existingEntry?.importSourceLabel,
-                                            customCategoryName = customCategoryName,
-                                            bodyNote = note
-                                        ),
-                                        entryDateMillis,
-                                        if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.id else null,
-                                        if (entryType == EntryType.DEBIT_SELAVU) selectedBudget?.displayTitle else null,
-                                        if (entryType == EntryType.DEBIT_SELAVU) spentByName.trim().takeIf { it.isNotEmpty() } else null,
-                                        receiptPath?.takeIf { it.isNotBlank() }
-                                    )
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(tokens.cornerRadius),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("save_entry_button")
-                    ) {
-                        Text(if (existingEntry == null) "Save Entry" else "Update Entry", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 
