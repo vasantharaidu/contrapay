@@ -93,6 +93,7 @@ fun LedgerHomeScreen(
     onContraSettle: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenScanner: () -> Unit,
+    onOpenStatementReader: () -> Unit = {},
     onOpenCharts: () -> Unit,
     onOpenBudgets: () -> Unit,
     onOpenFaq: () -> Unit,
@@ -471,6 +472,42 @@ fun LedgerHomeScreen(
                             .weight(1f)
                             .testTag("home_quick_faq")
                     )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenStatementReader)
+                        .testTag("home_quick_statement_reader")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ReceiptLong,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Read GPay & Bank Statement",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Upload PDF, CSV, Excel or Screenshot to categorize & view expense details",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),

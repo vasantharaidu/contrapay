@@ -88,6 +88,7 @@ enum class ProfileSubScreen {
     NONE,
     ANALYTICS_CHARTS,
     THEME_STUDIO,
+    STATEMENT_ANALYZER,
     STATEMENTS,
     ARCHIVES,
     APP_UPDATE,
@@ -223,6 +224,18 @@ fun ProfileScreen(
                 badge = "10 Packs",
                 onClick = { onOpenSubScreen(ProfileSubScreen.THEME_STUDIO) },
                 testTag = "menu_theme_studio"
+            )
+        }
+
+        item(key = "menu_statement_analyzer") {
+            ProfileMenuCard(
+                icon = Icons.Default.TableChart,
+                title = "Read GPay & Bank Statements",
+                subtitle = "Upload PDF, CSV, Excel, GPay export or screenshot to categorize & view details",
+                badge = "Import",
+                badgeTone = BadgeTone.CONTRA,
+                onClick = { onOpenSubScreen(ProfileSubScreen.STATEMENT_ANALYZER) },
+                testTag = "menu_statement_analyzer"
             )
         }
 

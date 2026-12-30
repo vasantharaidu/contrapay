@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -118,6 +119,7 @@ import com.example.ui.screens.NewEntrySheet
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfileSubScreen
 import com.example.ui.screens.ScanExpenseScreen
+import com.example.ui.screens.StatementImportScreen
 import com.example.ui.screens.ThemeStudioScreen
 import com.example.ui.screens.UpdateAvailableDialog
 import com.example.ui.theme.ActiveThemeConfig
@@ -222,6 +224,65 @@ private fun ContraPayRoot() {
             rootSaveCsvLauncher.launch("ContraPay_Recurring_Template.csv")
         } catch (_: Exception) {
             pendingTemplateLauncherError = "Could not open save picker — tap Quick Starter List or Notepad Paste."
+        }
+    }
+
+    var pendingPickedStatementUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPickedStatementImageUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStatementLauncherError by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+
+    val pendingPickedStatementUri = remember(pendingPickedStatementUriStr) {
+        pendingPickedStatementUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+    val pendingPickedStatementImageUri = remember(pendingPickedStatementImageUriStr) {
+        pendingPickedStatementImageUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+
+    val statementDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingPickedStatementUriStr = uri.toString()
+    }
+    val statementGetContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) pendingPickedStatementUriStr = uri.toString()
+    }
+    val statementPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pendingPickedStatementImageUriStr = uri.toString()
+    }
+
+    val launchPickStatementFile: () -> Unit = {
+        try {
+            statementDocLauncher.launch(
+                arrayOf(
+                    "application/pdf",
+                    "text/csv",
+                    "text/comma-separated-values",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/json",
+                    "text/plain",
+                    "text/html",
+                    "*/*"
+                )
+            )
+        } catch (_: Exception) {
+            try {
+                statementGetContentLauncher.launch("*/*")
+            } catch (_: Exception) {
+                pendingStatementLauncherError = "No file picker found on device. Use Paste Text or Screenshot instead."
+            }
+        }
+    }
+    val launchPickStatementScreenshot: () -> Unit = {
+        try {
+            statementPhotoLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: Exception) {
+            pendingStatementLauncherError = "Could not open photo picker — try Upload Statement File or Paste Text."
         }
     }
 
@@ -395,6 +456,14 @@ private fun ContraPayRoot() {
                         onRequestPickTemplateFile = launchPickTemplateFile,
                         onRequestSaveExcelTemplate = launchSaveXlsxTemplate,
                         onRequestSaveCsvTemplate = launchSaveCsvTemplate,
+                        pendingPickedStatementUri = pendingPickedStatementUri,
+                        onConsumePickedStatementUri = { pendingPickedStatementUriStr = null },
+                        pendingPickedStatementImageUri = pendingPickedStatementImageUri,
+                        onConsumePickedStatementImageUri = { pendingPickedStatementImageUriStr = null },
+                        pendingStatementLauncherError = pendingStatementLauncherError,
+                        onConsumeStatementLauncherError = { pendingStatementLauncherError = null },
+                        onRequestPickStatementFile = launchPickStatementFile,
+                        onRequestPickStatementScreenshot = launchPickStatementScreenshot,
                         onRequestSignOut = performSafeSignOut
                     )
                 }
@@ -420,6 +489,14 @@ private fun AuthenticatedContraPayShell(
     onRequestPickTemplateFile: () -> Unit,
     onRequestSaveExcelTemplate: () -> Unit,
     onRequestSaveCsvTemplate: () -> Unit,
+    pendingPickedStatementUri: Uri?,
+    onConsumePickedStatementUri: () -> Unit,
+    pendingPickedStatementImageUri: Uri?,
+    onConsumePickedStatementImageUri: () -> Unit,
+    pendingStatementLauncherError: String?,
+    onConsumeStatementLauncherError: () -> Unit,
+    onRequestPickStatementFile: () -> Unit,
+    onRequestPickStatementScreenshot: () -> Unit,
     onRequestSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -450,6 +527,7 @@ private fun AuthenticatedContraPayShell(
     val feedbackHistory by viewModel.feedbackHistory.collectAsStateWithLifecycle()
     val archives by viewModel.archives.collectAsStateWithLifecycle()
     val templateImportState by viewModel.templateImportState.collectAsStateWithLifecycle()
+    val statementImportState by viewModel.statementImportState.collectAsStateWithLifecycle()
 
     val safeSignOut: () -> Unit = {
         viewModel.stopListenersForSignOut()
@@ -506,7 +584,31 @@ private fun AuthenticatedContraPayShell(
         }
     }
 
-    var activeSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
+    var activeSubScreen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ProfileSubScreen.NONE) }
+
+    LaunchedEffect(pendingPickedStatementUri) {
+        val uri = pendingPickedStatementUri
+        if (uri != null) {
+            activeSubScreen = ProfileSubScreen.STATEMENT_ANALYZER
+            viewModel.analyzeStatementUri(context, uri)
+            onConsumePickedStatementUri()
+        }
+    }
+    LaunchedEffect(pendingPickedStatementImageUri) {
+        val uri = pendingPickedStatementImageUri
+        if (uri != null) {
+            activeSubScreen = ProfileSubScreen.STATEMENT_ANALYZER
+            viewModel.analyzeStatementScreenshotUri(context, uri)
+            onConsumePickedStatementImageUri()
+        }
+    }
+    LaunchedEffect(pendingStatementLauncherError) {
+        val err = pendingStatementLauncherError
+        if (err != null) {
+            viewModel.setStatementImportError(err)
+            onConsumeStatementLauncherError()
+        }
+    }
     var showNewEntrySheet by remember { mutableStateOf(false) }
     var showAppInviteDialog by remember { mutableStateOf(false) }
     var showScannerScreen by remember { mutableStateOf(false) }
@@ -676,6 +778,36 @@ private fun AuthenticatedContraPayShell(
                     },
                     onReset = { viewModel.resetThemeConfig() }
                 )
+                ProfileSubScreen.STATEMENT_ANALYZER -> {
+                    val data = (dashboardUiState as? UiState.Success)?.data
+                    val wallets = data?.wallets?.map { it.wallet }.orEmpty()
+                    StatementImportScreen(
+                        state = statementImportState,
+                        wallets = wallets,
+                        onRequestPickFile = onRequestPickStatementFile,
+                        onRequestPickScreenshot = onRequestPickStatementScreenshot,
+                        onAnalyzeText = { rawText, label ->
+                            viewModel.analyzeStatementText(rawText, label)
+                        },
+                        onToggleSelectItem = { txId ->
+                            viewModel.toggleStatementItemSelected(txId)
+                        },
+                        onSelectAll = { selected, filterCat ->
+                            viewModel.setAllStatementItemsSelected(selected, filterCat)
+                        },
+                        onUpdateItemCategory = { txId, cat ->
+                            viewModel.updateStatementItemCategory(txId, cat)
+                        },
+                        onImportSelected = { wallet ->
+                            viewModel.importAnalyzedTransactions(wallet) {
+                                activeSubScreen = ProfileSubScreen.NONE
+                            }
+                        },
+                        onClearAnalysis = { viewModel.clearAnalyzedStatement() },
+                        onShowMessage = { viewModel.showMessage(it) },
+                        onBack = { activeSubScreen = ProfileSubScreen.NONE }
+                    )
+                }
                 ProfileSubScreen.STATEMENTS -> {
                     val data = (dashboardUiState as? UiState.Success)?.data
                     if (data != null) {
@@ -997,6 +1129,7 @@ private fun AuthenticatedContraPayShell(
                                     onContraSettle = { selectedTab = 1 },
                                     onOpenProfile = { selectedTab = 3 },
                                     onOpenScanner = { showScannerScreen = true },
+                                    onOpenStatementReader = { activeSubScreen = ProfileSubScreen.STATEMENT_ANALYZER },
                                     onOpenCharts = { activeSubScreen = ProfileSubScreen.ANALYTICS_CHARTS },
                                     onOpenBudgets = { selectedTab = 2 },
                                     onOpenFaq = { activeSubScreen = ProfileSubScreen.HELP },

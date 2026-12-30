@@ -7,7 +7,9 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
+import com.example.domain.CategorySpendBreakdown
 import com.example.domain.ContraPaiseEngine
+import com.example.domain.ParsedStatementTransaction
 import com.example.viewmodel.ContraDashboardData
 import java.io.File
 import java.io.FileOutputStream
@@ -482,6 +484,199 @@ object StatementExporter {
             document.close()
 
             shareFile(context, file, "application/pdf", "ContraPay PDF Statement ($ownerName - ${summary.periodLabel})")
+            Result.success(file.name)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun exportCategorizedStatementExcelAndShare(
+        context: Context,
+        periodLabel: String,
+        sourceLabel: String,
+        transactions: List<ParsedStatementTransaction>,
+        breakdown: List<CategorySpendBreakdown>
+    ): Result<String> {
+        return try {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val safePeriod = periodLabel.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val file = File(exportDir, "ContraPay_Category_Report_${safePeriod}_${fileStampFormatter.format(Date())}.xlsx")
+            ExcelWorkbookExporter.writeCategorizedStatementWorkbook(
+                outFile = file,
+                periodLabel = periodLabel,
+                sourceLabel = sourceLabel,
+                transactions = transactions,
+                breakdown = breakdown
+            )
+            shareFile(context, file, XLSX_MIME, "Category Expense Report Excel ($periodLabel)")
+            Result.success(file.name)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun exportCategorizedStatementPdfAndShare(
+        context: Context,
+        periodLabel: String,
+        sourceLabel: String,
+        transactions: List<ParsedStatementTransaction>,
+        breakdown: List<CategorySpendBreakdown>
+    ): Result<String> {
+        return try {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val safePeriod = periodLabel.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val file = File(exportDir, "ContraPay_Category_Report_${safePeriod}_${fileStampFormatter.format(Date())}.pdf")
+
+            val totalExpensePaise = transactions.filter { it.entryType == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
+            val totalCreditPaise = transactions.filter { it.entryType == EntryType.CREDIT_VARAVU }.sumOf { it.amountPaise }
+
+            val document = PdfDocument()
+            val pageWidth = 595
+            val pageHeight = 842
+            var pageNumber = 1
+            var pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+            var page = document.startPage(pageInfo)
+            var canvas = page.canvas
+
+            val titlePaint = Paint().apply {
+                color = Color.rgb(11, 31, 58)
+                textSize = 18f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val subPaint = Paint().apply {
+                color = Color.rgb(71, 85, 105)
+                textSize = 10f
+            }
+            val boldPaint = Paint().apply {
+                color = Color.rgb(15, 23, 42)
+                textSize = 10f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val bodyPaint = Paint().apply {
+                color = Color.rgb(15, 23, 42)
+                textSize = 9f
+            }
+            val creditPaint = Paint().apply {
+                color = Color.rgb(15, 118, 110)
+                textSize = 9.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val debitPaint = Paint().apply {
+                color = Color.rgb(185, 28, 28)
+                textSize = 9.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val dividerPaint = Paint().apply {
+                color = Color.rgb(203, 213, 225)
+                strokeWidth = 1f
+            }
+            val bandFillPaint = Paint().apply {
+                color = Color.rgb(241, 245, 249)
+                style = Paint.Style.FILL
+            }
+            val highlightFillPaint = Paint().apply {
+                color = Color.rgb(224, 242, 254)
+                style = Paint.Style.FILL
+            }
+
+            fun ensurePageSpace(currentY: Float, needed: Float, drawDetailHeader: Boolean = false): Float {
+                if (currentY + needed <= pageHeight - 40f) return currentY
+                document.finishPage(page)
+                pageNumber++
+                pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+                page = document.startPage(pageInfo)
+                canvas = page.canvas
+                canvas.drawText("Category Expense Report ($periodLabel) — Page $pageNumber", 36f, 36f, subPaint)
+                var nextY = 56f
+                if (drawDetailHeader) {
+                    canvas.drawRect(32f, nextY - 12f, pageWidth - 32f, nextY + 6f, bandFillPaint)
+                    canvas.drawText("Date", 36f, nextY, boldPaint)
+                    canvas.drawText("Merchant & Details", 104f, nextY, boldPaint)
+                    canvas.drawText("Category", 356f, nextY, boldPaint)
+                    canvas.drawText("Amount", 482f, nextY, boldPaint)
+                    canvas.drawLine(32f, nextY + 6f, pageWidth - 32f, nextY + 6f, dividerPaint)
+                    nextY += 18f
+                }
+                return nextY
+            }
+
+            var y = 44f
+            canvas.drawText("Category-Wise Monthly Expense Report", 36f, y, titlePaint)
+            y += 17f
+            canvas.drawText(
+                "Period: $periodLabel  •  Source: ${sourceLabel.take(36)}  •  Generated ${dateFormatter.format(Date())}",
+                36f,
+                y,
+                subPaint
+            )
+            y += 14f
+
+            canvas.drawRect(32f, y, pageWidth - 32f, y + 44f, highlightFillPaint)
+            canvas.drawLine(32f, y, pageWidth - 32f, y, dividerPaint)
+            canvas.drawLine(32f, y + 44f, pageWidth - 32f, y + 44f, dividerPaint)
+            canvas.drawText("Total Expenses: ${ContraPaiseEngine.formatInr(totalExpensePaise)}", 42f, y + 18f, debitPaint)
+            canvas.drawText("Total Credits: ${ContraPaiseEngine.formatInr(totalCreditPaise)}", 312f, y + 18f, creditPaint)
+            canvas.drawText("Transactions: ${transactions.size} across ${breakdown.size} expense categories", 42f, y + 35f, bodyPaint)
+            y += 62f
+
+            // Category Breakdown Table
+            canvas.drawText("Category Breakdown", 36f, y, boldPaint)
+            y += 14f
+            canvas.drawRect(32f, y - 12f, pageWidth - 32f, y + 6f, bandFillPaint)
+            canvas.drawText("Category", 36f, y, boldPaint)
+            canvas.drawText("Items", 260f, y, boldPaint)
+            canvas.drawText("Share", 340f, y, boldPaint)
+            canvas.drawText("Total Expense", 450f, y, boldPaint)
+            canvas.drawLine(32f, y + 6f, pageWidth - 32f, y + 6f, dividerPaint)
+            y += 18f
+
+            breakdown.forEach { slice ->
+                y = ensurePageSpace(y, 20f)
+                canvas.drawText(slice.category.displayName, 36f, y, bodyPaint)
+                canvas.drawText(slice.count.toString(), 260f, y, bodyPaint)
+                canvas.drawText("${slice.sharePercent}%", 340f, y, bodyPaint)
+                canvas.drawText(ContraPaiseEngine.formatInr(slice.totalPaise), 450f, y, debitPaint)
+                canvas.drawLine(32f, y + 6f, pageWidth - 32f, y + 6f, dividerPaint)
+                y += 18f
+            }
+
+            y += 14f
+            y = ensurePageSpace(y, 44f)
+            canvas.drawText("Detailed Expense Lines", 36f, y, boldPaint)
+            y += 14f
+            canvas.drawRect(32f, y - 12f, pageWidth - 32f, y + 6f, bandFillPaint)
+            canvas.drawText("Date", 36f, y, boldPaint)
+            canvas.drawText("Merchant & Details", 104f, y, boldPaint)
+            canvas.drawText("Category", 356f, y, boldPaint)
+            canvas.drawText("Amount", 482f, y, boldPaint)
+            canvas.drawLine(32f, y + 6f, pageWidth - 32f, y + 6f, dividerPaint)
+            y += 18f
+
+            transactions.forEach { tx ->
+                y = ensurePageSpace(y, 28f, drawDetailHeader = true)
+                canvas.drawText(tx.dateLabel.take(11), 36f, y, bodyPaint)
+                canvas.drawText(tx.title.take(36), 104f, y, boldPaint)
+                canvas.drawText(tx.category.displayName.take(18), 356f, y, bodyPaint)
+                val isCr = tx.entryType == EntryType.CREDIT_VARAVU
+                canvas.drawText(
+                    (if (isCr) "+" else "-") + ContraPaiseEngine.formatInr(tx.amountPaise),
+                    482f,
+                    y,
+                    if (isCr) creditPaint else debitPaint
+                )
+                val subDetail = listOfNotNull(tx.paymentChannel, tx.payeeUpiId, tx.rawDetails)
+                    .joinToString(" • ")
+                    .take(58)
+                canvas.drawText(subDetail, 104f, y + 10f, subPaint)
+                canvas.drawLine(32f, y + 15f, pageWidth - 32f, y + 15f, dividerPaint)
+                y += 26f
+            }
+
+            document.finishPage(page)
+            FileOutputStream(file).use { out -> document.writeTo(out) }
+            document.close()
+
+            shareFile(context, file, "application/pdf", "Category Expense Report PDF ($periodLabel)")
             Result.success(file.name)
         } catch (e: Exception) {
             Result.failure(e)

@@ -892,6 +892,63 @@ class ContraPayRepository(
             userDoc(uid).collection("entries").document(entryId).delete().await()
         }
 
+    suspend fun importStatementTransactionsBatch(
+        userId: String,
+        items: List<com.example.domain.ParsedStatementTransaction>,
+        wallet: AccountWallet
+    ): Result<Int> {
+        val path = "users/$userId/entries"
+        return try {
+            val uid = requireUserId(userId)
+            require(wallet.id.isNotBlank()) { "Account wallet is required" }
+            val validItems = items.filter {
+                it.title.isNotBlank() && it.amountPaise in 1L..100_000_000_000L
+            }
+            require(validItems.isNotEmpty()) { "Select at least one valid statement transaction to import" }
+
+            val col = userDoc(uid).collection("entries")
+            val safeWalletName = wallet.name.trim().take(50).ifEmpty { "Account" }
+            var importedCount = 0
+
+            validItems.chunked(180).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    val ref = col.document()
+                    val safeTitle = item.title.trim().take(100).ifEmpty { "Statement Expense" }
+                    val safeNote = item.rawDetails.trim().takeIf { it.isNotEmpty() }?.take(240)
+                    val safeDateMillis = item.dateMillis.coerceAtLeast(1L)
+
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "userId" to uid,
+                            "title" to safeTitle,
+                            "entryType" to item.entryType.name,
+                            "amountPaise" to item.amountPaise,
+                            "category" to item.category.name,
+                            "walletId" to wallet.id,
+                            "walletName" to safeWalletName,
+                            "contraDirection" to ContraDirection.NONE.name,
+                            "settlementStatus" to SettlementStatus.SETTLED.name,
+                            "note" to safeNote,
+                            "entryDateMillis" to safeDateMillis,
+                            "createdAt" to serverTimestampValue(),
+                            "updatedAt" to serverTimestampValue()
+                        ).toFirestorePayload()
+                    )
+                    importedCount++
+                }
+                batch.commit().await()
+            }
+            Result.success(importedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     /**
      * Marks open IOU entries for a contact as AWAITING_CONFIRMATION (after UPI/WhatsApp link is launched)
      * without prematurely marking them SETTLED.

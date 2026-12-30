@@ -83,6 +83,14 @@ data class TemplateImportUiState(
     val revision: Int = 0
 )
 
+data class StatementImportUiState(
+    val isAnalyzing: Boolean = false,
+    val isImporting: Boolean = false,
+    val summary: com.example.domain.StatementAnalysisSummary? = null,
+    val statusText: String? = null,
+    val errorText: String? = null
+)
+
 data class ContraDashboardData(
     val profile: UserProfile?,
     val wallets: List<WalletBalanceSummary>,
@@ -113,6 +121,9 @@ class ContraPayViewModel(
 
     private val _templateImportState = MutableStateFlow(TemplateImportUiState())
     val templateImportState: StateFlow<TemplateImportUiState> = _templateImportState.asStateFlow()
+
+    private val _statementImportState = MutableStateFlow(StatementImportUiState())
+    val statementImportState: StateFlow<StatementImportUiState> = _statementImportState.asStateFlow()
 
     private val syncRestartTrigger = MutableStateFlow(0)
     private val _listenersActive = MutableStateFlow(true)
@@ -1322,6 +1333,201 @@ class ContraPayViewModel(
             repository.deleteFeedback(currentUserId, feedbackId)
                 .onSuccess { _toastMessage.value = "Feedback removed" }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not delete feedback" }
+        }
+    }
+
+    // ==================== GPAY & BANK STATEMENT ANALYZER ====================
+
+    fun analyzeStatementUri(context: android.content.Context, uri: android.net.Uri) {
+        val appContext = context.applicationContext
+        val existingEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        _statementImportState.value = _statementImportState.value.copy(
+            isAnalyzing = true,
+            errorText = null,
+            statusText = "Reading statement & categorizing expenses..."
+        )
+        viewModelScope.launch {
+            try {
+                val result = kotlinx.coroutines.withTimeout(45_000L) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.domain.StatementExpenseParser.parseFromUri(appContext, uri, existingEntries)
+                    }
+                }
+                result
+                    .onSuccess { summary ->
+                        _statementImportState.value = StatementImportUiState(
+                            isAnalyzing = false,
+                            summary = summary,
+                            statusText = "Found ${summary.transactions.size} transactions across ${summary.categoryBreakdown.size} categories."
+                        )
+                    }
+                    .onFailure { err ->
+                        _statementImportState.value = _statementImportState.value.copy(
+                            isAnalyzing = false,
+                            statusText = null,
+                            errorText = err.localizedMessage ?: "Could not read statement file"
+                        )
+                    }
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
+                _statementImportState.value = _statementImportState.value.copy(
+                    isAnalyzing = false,
+                    statusText = null,
+                    errorText = if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                        "Timed out reading large PDF/statement. Try CSV, Excel (.xlsx), or fewer pages."
+                    } else {
+                        t.localizedMessage ?: "Could not analyze statement"
+                    }
+                )
+            }
+        }
+    }
+
+    fun analyzeStatementScreenshotUri(context: android.content.Context, uri: android.net.Uri) {
+        val appContext = context.applicationContext
+        val existingEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        _statementImportState.value = _statementImportState.value.copy(
+            isAnalyzing = true,
+            errorText = null,
+            statusText = "Scanning GPay / Bank screenshot with OCR..."
+        )
+        viewModelScope.launch {
+            try {
+                val result = kotlinx.coroutines.withTimeout(25_000L) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.domain.StatementExpenseParser.parseScreenshotImageUri(appContext, uri, existingEntries)
+                    }
+                }
+                result
+                    .onSuccess { summary ->
+                        _statementImportState.value = StatementImportUiState(
+                            isAnalyzing = false,
+                            summary = summary,
+                            statusText = "Detected ${summary.transactions.size} transactions from screenshot."
+                        )
+                    }
+                    .onFailure { err ->
+                        _statementImportState.value = _statementImportState.value.copy(
+                            isAnalyzing = false,
+                            statusText = null,
+                            errorText = err.localizedMessage ?: "Could not scan screenshot"
+                        )
+                    }
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
+                _statementImportState.value = _statementImportState.value.copy(
+                    isAnalyzing = false,
+                    statusText = null,
+                    errorText = t.localizedMessage ?: "Could not scan screenshot"
+                )
+            }
+        }
+    }
+
+    fun analyzeStatementText(rawText: String, sourceLabel: String = "Pasted GPay / Bank Statement") {
+        val existingEntries = (dashboardState.value as? UiState.Success)?.data?.entries.orEmpty()
+        _statementImportState.value = _statementImportState.value.copy(
+            isAnalyzing = true,
+            errorText = null,
+            statusText = "Parsing & categorizing transactions..."
+        )
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching {
+                    val parsed = com.example.domain.StatementExpenseParser.parseTextContent(rawText, sourceLabel)
+                    com.example.domain.StatementExpenseParser.markDuplicatesAgainstLedger(parsed, existingEntries)
+                }
+            }
+            result
+                .onSuccess { summary ->
+                    _statementImportState.value = StatementImportUiState(
+                        isAnalyzing = false,
+                        summary = summary,
+                        statusText = "Categorized ${summary.transactions.size} transactions."
+                    )
+                }
+                .onFailure { err ->
+                    _statementImportState.value = _statementImportState.value.copy(
+                        isAnalyzing = false,
+                        statusText = null,
+                        errorText = err.localizedMessage ?: "Could not parse statement text"
+                    )
+                }
+        }
+    }
+
+    fun toggleStatementItemSelected(txId: String) {
+        val current = _statementImportState.value.summary ?: return
+        val updated = current.transactions.map { if (it.id == txId) it.copy(selected = !it.selected) else it }
+        _statementImportState.value = _statementImportState.value.copy(
+            summary = current.copy(transactions = updated)
+        )
+    }
+
+    fun setAllStatementItemsSelected(selected: Boolean, filterCategory: LedgerCategory? = null) {
+        val current = _statementImportState.value.summary ?: return
+        val updated = current.transactions.map { tx ->
+            if (filterCategory == null || tx.category == filterCategory) tx.copy(selected = selected) else tx
+        }
+        _statementImportState.value = _statementImportState.value.copy(
+            summary = current.copy(transactions = updated)
+        )
+    }
+
+    fun updateStatementItemCategory(txId: String, category: LedgerCategory) {
+        val current = _statementImportState.value.summary ?: return
+        val updated = current.transactions.map { tx ->
+            if (tx.id == txId) {
+                tx.copy(
+                    category = category,
+                    categoryReason = "Recategorized by you: ${category.displayName}"
+                )
+            } else tx
+        }
+        _statementImportState.value = _statementImportState.value.copy(
+            summary = current.copy(transactions = updated)
+        )
+    }
+
+    fun setStatementImportError(message: String) {
+        _statementImportState.value = _statementImportState.value.copy(
+            isAnalyzing = false,
+            isImporting = false,
+            statusText = null,
+            errorText = message
+        )
+    }
+
+    fun clearAnalyzedStatement() {
+        _statementImportState.value = StatementImportUiState()
+    }
+
+    fun importAnalyzedTransactions(wallet: AccountWallet, onSuccessDone: () -> Unit = {}) {
+        val currentSummary = _statementImportState.value.summary ?: return
+        val selected = currentSummary.transactions.filter { it.selected }
+        if (selected.isEmpty()) {
+            _toastMessage.value = "Select at least one expense to import"
+            return
+        }
+        _statementImportState.value = _statementImportState.value.copy(
+            isImporting = true,
+            errorText = null
+        )
+        viewModelScope.launch {
+            repository.importStatementTransactionsBatch(currentUserId, selected, wallet)
+                .onSuccess { count ->
+                    _statementImportState.value = StatementImportUiState(
+                        statusText = "Imported $count transactions into ${wallet.name}."
+                    )
+                    _toastMessage.value = "Imported $count categorized transactions to ${wallet.name}"
+                    onSuccessDone()
+                }
+                .onFailure { err ->
+                    _statementImportState.value = _statementImportState.value.copy(
+                        isImporting = false,
+                        errorText = err.localizedMessage ?: "Failed to import statement entries"
+                    )
+                }
         }
     }
 

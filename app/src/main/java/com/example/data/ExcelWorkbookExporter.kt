@@ -1,6 +1,8 @@
 package com.example.data
 
+import com.example.domain.CategorySpendBreakdown
 import com.example.domain.ContraPaiseEngine
+import com.example.domain.ParsedStatementTransaction
 import com.example.viewmodel.ContraDashboardData
 import java.io.BufferedOutputStream
 import java.io.File
@@ -86,6 +88,132 @@ object ExcelWorkbookExporter {
             buildSharedGroupsSheet(periodLabel, data)
         )
 
+        writeWorkbookZip(outFile, sheets)
+    }
+
+    fun writeCategorizedStatementWorkbook(
+        outFile: File,
+        periodLabel: String,
+        sourceLabel: String,
+        transactions: List<ParsedStatementTransaction>,
+        breakdown: List<CategorySpendBreakdown>
+    ) {
+        val generatedAt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date())
+        val totalExpensePaise = transactions.filter { it.entryType == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
+        val totalCreditPaise = transactions.filter { it.entryType == EntryType.CREDIT_VARAVU }.sumOf { it.amountPaise }
+
+        val summaryRows = mutableListOf<XRow>()
+        summaryRows += XRow(
+            cells = listOf(
+                XCell.Text("ContraPay — Category-Wise Monthly Expense Report", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER)
+            ),
+            heightPt = 28
+        )
+        summaryRows += XRow(
+            cells = listOf(
+                XCell.Text("Period: $periodLabel  •  Source: $sourceLabel  •  Generated $generatedAt", ST_SUBTITLE),
+                XCell.Text("", ST_SUBTITLE),
+                XCell.Text("", ST_SUBTITLE),
+                XCell.Text("", ST_SUBTITLE)
+            ),
+            heightPt = 20
+        )
+        summaryRows += XRow(listOf(XCell.Text("Total Expenses (Debit)", ST_META_KEY), XCell.Paise(totalExpensePaise, ST_INR_NEG), XCell.Text("Total Credits / Refunds", ST_META_KEY), XCell.Paise(totalCreditPaise, ST_INR_POS)))
+        summaryRows += XRow(listOf(XCell.Text("Transactions Count", ST_META_KEY), XCell.WholeNumber(transactions.size.toLong(), ST_META_VAL), XCell.Text("Categories Count", ST_META_KEY), XCell.WholeNumber(breakdown.size.toLong(), ST_META_VAL)))
+        summaryRows += XRow(emptyList())
+        summaryRows += XRow(
+            cells = listOf(
+                XCell.Text("Category", ST_HEADER),
+                XCell.Text("Expense Count", ST_HEADER),
+                XCell.Text("Share (%)", ST_HEADER),
+                XCell.Text("Total Amount (INR)", ST_HEADER)
+            ),
+            heightPt = 22
+        )
+
+        val firstDataRow = summaryRows.size + 1
+        breakdown.forEachIndexed { idx, slice ->
+            val alt = idx % 2 == 1
+            summaryRows += XRow(
+                listOf(
+                    XCell.Text(slice.category.displayName, if (alt) ST_DATA_ALT else ST_DATA),
+                    XCell.WholeNumber(slice.count.toLong(), if (alt) ST_DATA_ALT else ST_DATA),
+                    XCell.PercentInt(slice.sharePercent, ST_PCT),
+                    XCell.Paise(slice.totalPaise, if (alt) ST_INR_ALT else ST_INR)
+                )
+            )
+        }
+        val lastDataRow = summaryRows.size
+        summaryRows += XRow(
+            listOf(
+                XCell.Text("TOTAL MONTHLY EXPENSES", ST_TOTAL_LABEL),
+                XCell.Formula("SUM(B$firstDataRow:B$lastDataRow)", ST_TOTAL_LABEL),
+                XCell.Text("100%", ST_TOTAL_LABEL),
+                XCell.Formula("SUM(D$firstDataRow:D$lastDataRow)", ST_TOTAL_INR)
+            )
+        )
+
+        val detailRows = mutableListOf<XRow>()
+        detailRows += XRow(
+            cells = listOf(
+                XCell.Text("Detailed Categorized Expenses — $periodLabel", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER),
+                XCell.Text("", ST_BANNER)
+            ),
+            heightPt = 26
+        )
+        detailRows += XRow(
+            cells = listOf(
+                XCell.Text("Date", ST_HEADER),
+                XCell.Text("Merchant / Payee", ST_HEADER),
+                XCell.Text("Category", ST_HEADER),
+                XCell.Text("Type", ST_HEADER),
+                XCell.Text("UPI / App Channel", ST_HEADER),
+                XCell.Text("Expense Details & UPI ID", ST_HEADER),
+                XCell.Text("Amount (INR)", ST_HEADER)
+            ),
+            heightPt = 22
+        )
+        transactions.forEachIndexed { idx, tx ->
+            val alt = idx % 2 == 1
+            val textStyle = if (alt) ST_DATA_ALT else ST_DATA
+            val amtStyle = if (tx.entryType == EntryType.CREDIT_VARAVU) ST_INR_POS else if (alt) ST_INR_ALT else ST_INR
+            detailRows += XRow(
+                listOf(
+                    XCell.Text(tx.dateLabel, textStyle),
+                    XCell.Text(tx.title, textStyle),
+                    XCell.Text(tx.category.displayName, textStyle),
+                    XCell.Text(if (tx.entryType == EntryType.CREDIT_VARAVU) "Credit" else "Expense", textStyle),
+                    XCell.Text(tx.paymentChannel ?: tx.source.label, textStyle),
+                    XCell.Text(tx.rawDetails, textStyle),
+                    XCell.Paise(tx.amountPaise, amtStyle)
+                )
+            )
+        }
+
+        val sheets = listOf(
+            XSheet(
+                name = "Category Summary",
+                colWidths = listOf(28, 18, 14, 22),
+                rows = summaryRows,
+                mergedRanges = listOf("A1:D1", "A2:D2"),
+                freezeRows = 6
+            ),
+            XSheet(
+                name = "Expense Details",
+                colWidths = listOf(16, 26, 22, 12, 18, 48, 18),
+                rows = detailRows,
+                mergedRanges = listOf("A1:G1"),
+                freezeRows = 2
+            )
+        )
         writeWorkbookZip(outFile, sheets)
     }
 
