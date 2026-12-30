@@ -1685,6 +1685,29 @@ class ContraPayViewModel(
         }
     }
 
+    fun updateStatementItemDateTime(txId: String, newDateMillis: Long) {
+        val current = _statementImportState.value.summary ?: return
+        val safeMillis = newDateMillis.coerceAtLeast(1L)
+        val newLabel = com.example.domain.StatementExpenseParser.formatStatementDateLabel(
+            millis = safeMillis,
+            hasExplicitTime = true
+        )
+        val updated = current.transactions.map { tx ->
+            if (tx.id == txId) {
+                tx.copy(
+                    dateMillis = safeMillis,
+                    dateLabel = newLabel,
+                    hasExplicitTime = true
+                )
+            } else {
+                tx
+            }
+        }
+        _statementImportState.value = _statementImportState.value.copy(
+            summary = current.copy(transactions = updated)
+        )
+    }
+
     fun setStatementImportError(message: String) {
         _statementImportState.value = _statementImportState.value.copy(
             isAnalyzing = false,

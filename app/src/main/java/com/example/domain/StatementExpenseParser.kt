@@ -39,7 +39,8 @@ data class ParsedStatementTransaction(
     val isDuplicateCandidate: Boolean = false,
     val selected: Boolean = true,
     val customCategoryName: String? = null,
-    val learnedFromPast: Boolean = false
+    val learnedFromPast: Boolean = false,
+    val hasExplicitTime: Boolean = false
 ) {
     val effectiveCategoryLabel: String
         get() = customCategoryName?.takeIf { it.isNotBlank() } ?: category.displayName
@@ -124,18 +125,35 @@ data class StatementAnalysisSummary(
 
 object StatementExpenseParser {
 
+    data class ParsedDateTime(
+        val millis: Long,
+        val hasExplicitTime: Boolean
+    )
+
     private val UPI_REGEX = Regex("""\b([a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}(?:\.[a-zA-Z]{2,})?)\b""")
     private val REF_REGEX = Regex("""(?i)(?:upi\s*(?:txn|ref(?:erence)?|transaction)?\s*(?:id|no|number)?[:#\s-]*|utr[:#\s-]*|rrn[:#\s-]*|ref(?:erence)?\s*(?:no|id|number)?[:#\s-]*)([A-Z0-9]{8,24})""")
     private val GPAY_ROW_HEADER_REGEX = Regex(
         """^\s*(\d{1,2}\s+[A-Za-z]{3,9},?\s*\d{4})\s+(Paid to|Sent to|Received from|Self transfer to|Self transfer from|Refund from)\s+(.+?)\s+(?:[+-]\s*)?(?:₹|Rs\.?|INR)\s*([0-9,]+(?:\.\d{1,2})?)\s*$""",
         RegexOption.IGNORE_CASE
     )
-    private val GPAY_TIME_REGEX = Regex("""\b(\d{1,2}:\d{2}(?::\d{2})?\s*[APap][Mm]|\d{1,2}:\d{2}(?::\d{2})?)\b""")
+    private val GPAY_TIME_REGEX = Regex(
+        """(?i)\b(?:at\s+)?(\d{1,2}[:.]\d{2}(?::\d{2})?[\s\u00A0\u202F]*[AP]\.?M\.?|\d{1,2}:\d{2}(?::\d{2})?)\b"""
+    )
     private val GPAY_BANK_LINE_REGEX = Regex("""^(?:Paid by|Paid to|Debited from|Credited to)\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val CURRENCY_AMOUNT_REGEX = Regex("""(?i)(?:₹|rs\.?|inr)\s*([0-9,]+(?:\.\d{1,2})?)""")
     private val TRAILING_NUMBER_REGEX = Regex("""([+-]?\(?\d[\d,]*(?:\.\d{1,2})?\)?)\s*(?:dr|cr)?$""", RegexOption.IGNORE_CASE)
-    private val LEADING_DATE_REGEX = Regex("""^\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3,9}[-\s]\d{2,4}|\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?))?(?:\s+(.*))?$""")
-    private val INLINE_DATE_REGEX = Regex("""\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3,9}[-\s,]*\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},\s*\d{4}|\d{4}-\d{2}-\d{2})\b""")
+    private val LEADING_DATE_REGEX = Regex(
+        """^\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3,9},?[-\s]\d{2,4}|\d{4}-\d{2}-\d{2})(?:[\s\u00A0\u202F,]+(?:at\s+)?(\d{1,2}[:.]\d{2}(?::\d{2})?(?:[\s\u00A0\u202F]*[AP]\.?M\.?)?))?(?:[\s\u00A0\u202F]+(.*))?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_DATE_REGEX = Regex(
+        """\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3,9}[-\s,]*\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s*\d{4}|\d{4}-\d{2}-\d{2})\b"""
+    )
+
+    fun formatStatementDateLabel(millis: Long, hasExplicitTime: Boolean): String {
+        val pattern = if (hasExplicitTime) "dd MMM yyyy, hh:mm a" else "dd MMM yyyy"
+        return SimpleDateFormat(pattern, Locale.US).format(Date(millis))
+    }
 
     suspend fun parseFromUri(
         context: Context,
@@ -446,6 +464,10 @@ object StatementExpenseParser {
                 it.contains("tran date") || it.contains("value date") || it.contains("val date") ||
                 it.contains("posting date") || it.contains("date")
         }
+        val timeCol = headers.indexOfFirst {
+            it == "time" || it.contains("txn time") || it.contains("transaction time") ||
+                it.contains("tran time") || it.contains("value time") || it == "timestamp"
+        }.takeIf { it != dateCol } ?: -1
         val descCol = headers.indexOfFirst {
             it.contains("narration") || it.contains("particular") || it.contains("description") ||
                 it.contains("remark") || it.contains("detail") || it.contains("memo") ||
@@ -498,16 +520,18 @@ object StatementExpenseParser {
             }
 
             val rawDate = cells.getOrNull(dateCol)?.takeIf { dateCol >= 0 }
-                ?: cells.firstOrNull { parseFlexibleDateMillis(it) != null }
+                ?: cells.firstOrNull { parseDateTimeWithMeta(it) != null }
                 ?: continue
-            val dateMillis = parseFlexibleDateMillis(rawDate) ?: continue
+            val rawTime = cells.getOrNull(timeCol)?.takeIf { timeCol >= 0 && it.isNotBlank() }
+            val parsedDateTime = combineExcelOrTextDateTime(rawDate, rawTime) ?: continue
+            val dateMillis = parsedDateTime.millis
 
             val narration = buildString {
                 if (descCol >= 0 && !cells.getOrNull(descCol).isNullOrBlank()) {
                     append(cells[descCol])
                 } else {
                     val candidates = cells.filterIndexed { idx, v ->
-                        idx != dateCol && idx != debitCol && idx != creditCol && idx != amountCol &&
+                        idx != dateCol && idx != timeCol && idx != debitCol && idx != creditCol && idx != amountCol &&
                             idx != balanceCol && idx != typeCol && v.any(Char::isLetter)
                     }
                     append(candidates.joinToString(" • "))
@@ -560,7 +584,8 @@ object StatementExpenseParser {
                     amountPaise = resolvedPaise,
                     entryType = resolvedType,
                     dateMillis = dateMillis,
-                    source = if (isGpayCsv) StatementSource.GPAY_HISTORY else sourceType
+                    source = if (isGpayCsv) StatementSource.GPAY_HISTORY else sourceType,
+                    hasExplicitTime = parsedDateTime.hasExplicitTime
                 )
             )
         }
@@ -602,7 +627,9 @@ object StatementExpenseParser {
         for (obj in records) {
             val title = obj.str("title") ?: obj.str("description") ?: obj.str("merchant") ?: continue
             val timeRaw = obj.str("time") ?: obj.str("date") ?: obj.str("timestamp")
-            val dateMillis = timeRaw?.let { parseFlexibleDateMillis(it) } ?: System.currentTimeMillis()
+            val parsedDateTime = timeRaw?.let { parseDateTimeWithMeta(it) }
+                ?: ParsedDateTime(System.currentTimeMillis(), hasExplicitTime = true)
+            val dateMillis = parsedDateTime.millis
             val subtitlesText = (obj.map["subtitles"] as? JsonVal.Arr)?.items
                 ?.mapNotNull { (it as? JsonVal.Obj)?.str("name") ?: (it as? JsonVal.Str)?.value }
                 ?.joinToString(" • ")
@@ -626,7 +653,8 @@ object StatementExpenseParser {
                     amountPaise = amountPaise,
                     entryType = entryType,
                     dateMillis = dateMillis,
-                    source = StatementSource.GPAY_HISTORY
+                    source = StatementSource.GPAY_HISTORY,
+                    hasExplicitTime = parsedDateTime.hasExplicitTime
                 )
             )
         }
@@ -740,11 +768,15 @@ object StatementExpenseParser {
             }
 
             val timeStr = detailLines.firstNotNullOfOrNull { GPAY_TIME_REGEX.find(it)?.groupValues?.get(1) }
-            val dateMillis = if (timeStr != null) {
-                parseFlexibleDateMillis("$dateStr $timeStr") ?: parseFlexibleDateMillis(dateStr) ?: System.currentTimeMillis()
+            val parsedDateTime = if (timeStr != null) {
+                parseDateTimeWithMeta("$dateStr $timeStr")
+                    ?: parseDateTimeWithMeta(dateStr)
+                    ?: ParsedDateTime(System.currentTimeMillis(), hasExplicitTime = false)
             } else {
-                parseFlexibleDateMillis(dateStr) ?: System.currentTimeMillis()
+                parseDateTimeWithMeta(dateStr)
+                    ?: ParsedDateTime(System.currentTimeMillis(), hasExplicitTime = false)
             }
+            val dateMillis = parsedDateTime.millis
 
             val detailsJoined = detailLines.joinToString(" | ")
             val refId = extractRefId(detailsJoined)
@@ -786,7 +818,8 @@ object StatementExpenseParser {
                         LedgerCategory.CONTRA_IOU to "Self transfer (excluded from totals)"
                     } else {
                         null
-                    }
+                    },
+                    hasExplicitTime = parsedDateTime.hasExplicitTime
                 )
             )
             i = j
@@ -805,8 +838,11 @@ object StatementExpenseParser {
                 continue
             }
             val dateMatch = LEADING_DATE_REGEX.find(line)
-            if (dateMatch != null && parseFlexibleDateMillis(dateMatch.groupValues[1]) != null) {
-                groupedRows.add(dateMatch.groupValues[1] to StringBuilder(dateMatch.groupValues[3].trim()))
+            if (dateMatch != null && parseDateTimeWithMeta(dateMatch.groupValues[1]) != null) {
+                val rawDatePart = dateMatch.groupValues[1].trim()
+                val rawTimePart = dateMatch.groupValues[2].trim()
+                val combinedDateTime = if (rawTimePart.isNotEmpty()) "$rawDatePart $rawTimePart" else rawDatePart
+                groupedRows.add(combinedDateTime to StringBuilder(dateMatch.groupValues[3].trim()))
             } else if (groupedRows.isNotEmpty()) {
                 val prev = groupedRows.last().second
                 if (prev.length < 320 && !lower.contains("statement of account") && !lower.startsWith("balance brought")) {
@@ -822,8 +858,11 @@ object StatementExpenseParser {
         var previousBalancePaise: Long? = null
 
         for ((rawDate, bodySb) in groupedRows) {
-            val dateMillis = parseFlexibleDateMillis(rawDate) ?: continue
             val body = bodySb.toString().trim()
+            val parsedDateTime = parseDateTimeWithMeta(rawDate)?.let { dt ->
+                if (dt.hasExplicitTime) dt else extractDateTimeFromText(body, fallbackDateStr = rawDate) ?: dt
+            } ?: continue
+            val dateMillis = parsedDateTime.millis
             if (body.isBlank()) continue
             val lowerBody = body.lowercase(Locale.US)
             if (lowerBody.startsWith("opening balance") || lowerBody.startsWith("closing balance")) {
@@ -895,7 +934,8 @@ object StatementExpenseParser {
                         amountPaise = txnAmountPaise,
                         entryType = entryType,
                         dateMillis = dateMillis,
-                        source = sourceType
+                        source = sourceType,
+                        hasExplicitTime = parsedDateTime.hasExplicitTime
                     )
                 )
             }
@@ -952,9 +992,9 @@ object StatementExpenseParser {
                     isCredit -> EntryType.CREDIT_VARAVU
                     else -> EntryType.DEBIT_SELAVU
                 }
-                val dateMatch = INLINE_DATE_REGEX.find(blockText)
-                val dateMillis = dateMatch?.groupValues?.get(1)?.let { parseFlexibleDateMillis(it) }
-                    ?: System.currentTimeMillis()
+                val parsedDateTime = extractDateTimeFromText(blockText)
+                    ?: ParsedDateTime(System.currentTimeMillis(), hasExplicitTime = false)
+                val dateMillis = parsedDateTime.millis
                 val merchant = extractGpayCounterparty(line)
                     ?: block.getOrNull(1)?.takeIf { !it.contains("₹") && it.any(Char::isLetter) }?.take(60)
                     ?: cleanNarrationToMerchant(line)
@@ -974,7 +1014,8 @@ object StatementExpenseParser {
                             LedgerCategory.CONTRA_IOU to "Self transfer (excluded from totals)"
                         } else {
                             null
-                        }
+                        },
+                        hasExplicitTime = parsedDateTime.hasExplicitTime
                     )
                 )
                 i = j
@@ -1002,9 +1043,9 @@ object StatementExpenseParser {
                 lower.contains("deposited") || lower.contains("refund") || lower.contains("cashback")
             val entryType = if (isCredit) EntryType.CREDIT_VARAVU else EntryType.DEBIT_SELAVU
 
-            val dateMatch = INLINE_DATE_REGEX.find(line)
-            val dateMillis = dateMatch?.groupValues?.get(1)?.let { parseFlexibleDateMillis(it) }
-                ?: System.currentTimeMillis()
+            val parsedDateTime = extractDateTimeFromText(line)
+                ?: ParsedDateTime(System.currentTimeMillis(), hasExplicitTime = false)
+            val dateMillis = parsedDateTime.millis
 
             val merchantHint = extractSmsPayee(line)
             out.add(
@@ -1016,7 +1057,8 @@ object StatementExpenseParser {
                     amountPaise = amountPaise,
                     entryType = entryType,
                     dateMillis = dateMillis,
-                    source = sourceType
+                    source = sourceType,
+                    hasExplicitTime = parsedDateTime.hasExplicitTime
                 )
             )
         }
@@ -1036,7 +1078,8 @@ object StatementExpenseParser {
         source: StatementSource,
         explicitChannel: String? = null,
         explicitSelected: Boolean = true,
-        explicitCategory: Pair<LedgerCategory, String>? = null
+        explicitCategory: Pair<LedgerCategory, String>? = null,
+        hasExplicitTime: Boolean = false
     ): ParsedStatementTransaction {
         val upiId = UPI_REGEX.find(rawNarration)?.groupValues?.get(1)
         val refId = explicitRef ?: extractRefId(rawNarration)
@@ -1053,7 +1096,7 @@ object StatementExpenseParser {
             entryType = entryType
         )
 
-        val dateLabel = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date(dateMillis))
+        val dateLabel = formatStatementDateLabel(dateMillis, hasExplicitTime)
         val detailParts = buildList {
             if (channel != null) add(channel)
             if (!upiId.isNullOrBlank()) add("UPI: $upiId")
@@ -1078,7 +1121,8 @@ object StatementExpenseParser {
             referenceId = refId,
             paymentChannel = channel,
             source = source,
-            selected = explicitSelected
+            selected = explicitSelected,
+            hasExplicitTime = hasExplicitTime
         )
     }
 
@@ -1412,35 +1456,179 @@ object StatementExpenseParser {
             .trim()
     }
 
-    fun parseFlexibleDateMillis(raw: String): Long? {
-        val s = raw.trim().replace(Regex("""\s+"""), " ")
-        if (s.isBlank()) return null
+    private fun normalizeDateTimeString(raw: String): String {
+        return raw
+            .replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
+            .replace('\u2009', ' ')
+            .replace(",", " ")
+            .replace(Regex("""(?i)\bat\s+"""), " ")
+            .replace(Regex("""(?i)\b([ap])\.m\.?\b""")) { "${it.groupValues[1].uppercase(Locale.US)}M" }
+            .replace(Regex("""(\d{1,2})\.(\d{2})(?=:\d{2}|\s*[AP]M\b)""", RegexOption.IGNORE_CASE)) {
+                "${it.groupValues[1]}:${it.groupValues[2]}"
+            }
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
 
-        // Excel 1900 date serial (e.g. 45658 or 45658.45)
-        s.toDoubleOrNull()?.let { serial ->
-            if (serial in 30_000.0..75_000.0) {
-                val wholeDays = serial.toInt()
+    internal fun combineExcelOrTextDateTime(rawDate: String, rawTime: String?): ParsedDateTime? {
+        val dateTrim = rawDate.trim()
+        val timeTrim = rawTime?.trim().orEmpty()
+        if (timeTrim.isEmpty()) return parseDateTimeWithMeta(dateTrim)
+
+        // Excel time-only serial fraction (e.g. 0.75 == 18:00:00)
+        timeTrim.toDoubleOrNull()?.let { frac ->
+            if (frac >= 0.0 && frac < 1.0) {
+                val baseDate = parseDateTimeWithMeta(dateTrim) ?: return null
+                val totalSeconds = (frac * 86_400.0 + 0.5).toInt().coerceIn(0, 86_399)
                 val cal = Calendar.getInstance(Locale.US).apply {
-                    set(1899, Calendar.DECEMBER, 30, 12, 0, 0)
+                    timeInMillis = baseDate.millis
+                    set(Calendar.HOUR_OF_DAY, totalSeconds / 3600)
+                    set(Calendar.MINUTE, (totalSeconds % 3600) / 60)
+                    set(Calendar.SECOND, totalSeconds % 60)
                     set(Calendar.MILLISECOND, 0)
-                    add(Calendar.DAY_OF_YEAR, wholeDays)
                 }
-                return cal.timeInMillis
+                return ParsedDateTime(cal.timeInMillis, hasExplicitTime = true)
             }
         }
 
-        // ISO-8601 (e.g., 2026-12-15T14:32:10Z or 2026-12-15T14:32:10.123+05:30)
-        if (Regex("""^\d{4}-\d{2}-\d{2}T""").containsMatchIn(s)) {
-            val cleanedIso = s.substringBefore(".").substringBefore("Z").substringBefore("+")
-            runCatching {
-                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
-                if (s.endsWith("Z")) fmt.timeZone = TimeZone.getTimeZone("UTC")
-                fmt.parse(cleanedIso)?.time
-            }.getOrNull()?.let { return it }
+        // ISO date-time inside time column itself
+        parseDateTimeWithMeta(timeTrim)?.let { if (it.hasExplicitTime) return it }
+
+        return parseDateTimeWithMeta("$dateTrim $timeTrim") ?: parseDateTimeWithMeta(dateTrim)
+    }
+
+    fun extractDateTimeFromText(text: String, fallbackDateStr: String? = null): ParsedDateTime? {
+        val cleaned = text
+            .replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
+            .replace('\u2009', ' ')
+        val dateStr = fallbackDateStr?.trim()?.takeIf { it.isNotEmpty() }
+            ?: INLINE_DATE_REGEX.find(cleaned)?.groupValues?.get(1)
+            ?: return null
+
+        val timeMatch = GPAY_TIME_REGEX.find(cleaned)
+        if (timeMatch != null) {
+            val timeStr = timeMatch.groupValues[1]
+            parseDateTimeWithMeta("$dateStr $timeStr")?.let {
+                if (it.hasExplicitTime) return it
+            }
+        }
+        return parseDateTimeWithMeta(dateStr)
+    }
+
+    fun parseFlexibleDateMillis(raw: String): Long? = parseDateTimeWithMeta(raw)?.millis
+
+    internal fun parseDateTimeWithMeta(raw: String): ParsedDateTime? {
+        val s = raw
+            .replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
+            .replace('\u2009', ' ')
+            .trim()
+            .replace(Regex("""\s+"""), " ")
+        if (s.isBlank()) return null
+
+        // Excel 1900 date serial (e.g. 45658 or 45658.75 -> 18:00)
+        s.toDoubleOrNull()?.let { serial ->
+            if (serial in 30_000.0..75_000.0) {
+                val wholeDays = serial.toInt()
+                val frac = serial - wholeDays
+                val hasTime = frac > 0.0001
+                val cal = Calendar.getInstance(Locale.US).apply {
+                    if (hasTime) {
+                        val totalSeconds = (frac * 86_400.0 + 0.5).toInt().coerceIn(0, 86_399)
+                        set(1899, Calendar.DECEMBER, 30, 0, 0, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        add(Calendar.DAY_OF_YEAR, wholeDays)
+                        add(Calendar.SECOND, totalSeconds)
+                    } else {
+                        set(1899, Calendar.DECEMBER, 30, 12, 0, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        add(Calendar.DAY_OF_YEAR, wholeDays)
+                    }
+                }
+                return ParsedDateTime(cal.timeInMillis, hasExplicitTime = hasTime)
+            }
         }
 
-        val normalized = s.replace(",", " ").replace(Regex("""\s+"""), " ").trim()
-        val formats = listOf(
+        // ISO-8601 (e.g. 2026-12-15T14:32:10Z, 2026-12-15T14:32:10.123+05:30, 2026-12-15T14:32)
+        val isoRegex = Regex("""^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$""", RegexOption.IGNORE_CASE)
+        isoRegex.matchEntire(s)?.let { m ->
+            val datePart = m.groupValues[1]
+            val timePart = m.groupValues[2].let { if (it.count { ch -> ch == ':' } == 1) "$it:00" else it }
+            val tzPart = m.groupValues[3]
+            val tz = when {
+                tzPart.equals("Z", ignoreCase = true) -> TimeZone.getTimeZone("UTC")
+                tzPart.startsWith("+") || tzPart.startsWith("-") -> {
+                    val normOffset = if (tzPart.contains(":")) tzPart else "${tzPart.substring(0, 3)}:${tzPart.substring(3)}"
+                    TimeZone.getTimeZone("GMT$normOffset")
+                }
+                else -> TimeZone.getDefault()
+            }
+            runCatching {
+                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                    isLenient = false
+                    timeZone = tz
+                }
+                fmt.parse("${datePart}T$timePart")?.time
+            }.getOrNull()?.let { return ParsedDateTime(it, hasExplicitTime = true) }
+        }
+
+        val normalized = normalizeDateTimeString(s)
+
+        // IMPORTANT: Try Date+Time formats FIRST so SimpleDateFormat never stops on a date-only prefix
+        val dateTimeFormats = listOf(
+            "dd/MM/yyyy hh:mm:ss a",
+            "dd-MM-yyyy hh:mm:ss a",
+            "dd/MM/yyyy HH:mm:ss",
+            "dd-MM-yyyy HH:mm:ss",
+            "dd/MM/yyyy hh:mm a",
+            "dd-MM-yyyy hh:mm a",
+            "dd/MM/yyyy HH:mm",
+            "dd-MM-yyyy HH:mm",
+            "dd/MM/yy hh:mm:ss a",
+            "dd-MM-yy hh:mm:ss a",
+            "dd/MM/yy HH:mm:ss",
+            "dd-MM-yy HH:mm:ss",
+            "dd/MM/yy hh:mm a",
+            "dd-MM-yy hh:mm a",
+            "dd/MM/yy HH:mm",
+            "dd-MM-yy HH:mm",
+            "yyyy-MM-dd hh:mm:ss a",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd hh:mm a",
+            "yyyy-MM-dd HH:mm",
+            "yyyy/MM/dd HH:mm:ss",
+            "yyyy/MM/dd HH:mm",
+            "dd MMM yyyy hh:mm:ss a",
+            "dd-MMM-yyyy hh:mm:ss a",
+            "dd MMM yyyy HH:mm:ss",
+            "dd-MMM-yyyy HH:mm:ss",
+            "dd MMM yyyy hh:mm a",
+            "dd-MMM-yyyy hh:mm a",
+            "dd MMM yyyy HH:mm",
+            "dd-MMM-yyyy HH:mm",
+            "dd MMM yy hh:mm a",
+            "dd-MMM-yy hh:mm a",
+            "dd MMM yy HH:mm",
+            "dd-MMM-yy HH:mm",
+            "MMM dd yyyy hh:mm:ss a",
+            "MMM dd yyyy HH:mm:ss",
+            "MMM dd yyyy hh:mm a",
+            "MMM dd yyyy HH:mm",
+            "MMMM dd yyyy hh:mm a",
+            "MMMM dd yyyy HH:mm"
+        )
+        for (pattern in dateTimeFormats) {
+            val parsed = runCatching {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                fmt.parse(normalized)?.time
+            }.getOrNull()
+            if (parsed != null) return ParsedDateTime(parsed, hasExplicitTime = true)
+        }
+
+        // Date-only fallback: pin to 12:00 PM local noon so dates never look like 12:00 AM midnight
+        val dateOnlyFormats = listOf(
             "dd/MM/yyyy",
             "dd-MM-yyyy",
             "dd/MM/yy",
@@ -1452,18 +1640,23 @@ object StatementExpenseParser {
             "yyyy-MM-dd",
             "yyyy/MM/dd",
             "MMM dd yyyy",
-            "MMMM dd yyyy",
-            "dd MMM yyyy HH:mm",
-            "dd MMM yyyy hh:mm a",
-            "dd/MM/yyyy HH:mm:ss",
-            "dd-MM-yyyy HH:mm:ss"
+            "MMMM dd yyyy"
         )
-        for (pattern in formats) {
+        for (pattern in dateOnlyFormats) {
             val parsed = runCatching {
                 val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
-                fmt.parse(normalized)?.time
+                fmt.parse(normalized)
             }.getOrNull()
-            if (parsed != null) return parsed
+            if (parsed != null) {
+                val noonCal = Calendar.getInstance(Locale.US).apply {
+                    time = parsed
+                    set(Calendar.HOUR_OF_DAY, 12)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return ParsedDateTime(noonCal.timeInMillis, hasExplicitTime = false)
+            }
         }
         return null
     }

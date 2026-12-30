@@ -8,6 +8,7 @@ import com.example.data.LedgerEntry
 import com.example.data.StatementEntryMeta
 import com.example.data.WalletType
 import com.example.domain.PdfTextExtractionResult
+import com.example.domain.ScanExpenseParser
 import com.example.domain.StatementAnalysisSummary
 import com.example.domain.StatementExpenseParser
 import com.example.domain.StatementPdfAndFileReader
@@ -19,9 +20,12 @@ import com.example.ui.screens.filterEntriesByAccountSelection
 import com.example.ui.screens.matchesAnalyticsWindow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -573,5 +577,117 @@ class StatementExpenseParserTest {
         val item = smart.transactions.single()
         assertEquals("Juice & Snacks", item.effectiveCategoryLabel)
         assertTrue(item.learnedFromPast)
+    }
+
+    @Test
+    fun parsesExactDateAndTimeAcrossFormatsWithoutDroppingTime() {
+        // 1. Narrow no-break space + dot time separator + PM
+        val gpayDt = StatementExpenseParser.parseDateTimeWithMeta("01 Nov, 2026 09.42\u202FPM")
+        assertNotNull(gpayDt)
+        assertTrue(gpayDt!!.hasExplicitTime)
+        Calendar.getInstance().apply {
+            timeInMillis = gpayDt.millis
+            assertEquals(2026, get(Calendar.YEAR))
+            assertEquals(Calendar.NOVEMBER, get(Calendar.MONTH))
+            assertEquals(1, get(Calendar.DAY_OF_MONTH))
+            assertEquals(21, get(Calendar.HOUR_OF_DAY))
+            assertEquals(42, get(Calendar.MINUTE))
+        }
+
+        // 2. 24-hour date+time must NOT truncate to midnight
+        val bankDt = StatementExpenseParser.parseDateTimeWithMeta("15/12/2026 14:32:10")
+        assertNotNull(bankDt)
+        assertTrue(bankDt!!.hasExplicitTime)
+        Calendar.getInstance().apply {
+            timeInMillis = bankDt.millis
+            assertEquals(14, get(Calendar.HOUR_OF_DAY))
+            assertEquals(32, get(Calendar.MINUTE))
+            assertEquals(10, get(Calendar.SECOND))
+        }
+
+        // 3. Date-only pins to 12:00 PM local noon with hasExplicitTime == false
+        val dateOnly = StatementExpenseParser.parseDateTimeWithMeta("15/12/2026")
+        assertNotNull(dateOnly)
+        assertFalse(dateOnly!!.hasExplicitTime)
+        Calendar.getInstance().apply {
+            timeInMillis = dateOnly.millis
+            assertEquals(12, get(Calendar.HOUR_OF_DAY))
+            assertEquals(0, get(Calendar.MINUTE))
+        }
+
+        // 4. ISO-8601 with +05:30 offset equals exact same instant as UTC equivalent (09:02:10Z)
+        val isoOffset = StatementExpenseParser.parseDateTimeWithMeta("2026-12-15T14:32:10+05:30")
+        val isoUtc = StatementExpenseParser.parseDateTimeWithMeta("2026-12-15T09:02:10Z")
+        assertNotNull(isoOffset)
+        assertNotNull(isoUtc)
+        assertTrue(isoOffset!!.hasExplicitTime)
+        assertEquals(isoUtc!!.millis, isoOffset.millis)
+
+        // 5. Excel serial with fractional time (0.75 == 18:00:00) vs whole day (12:00:00)
+        val excelWithTime = StatementExpenseParser.parseDateTimeWithMeta("45658.75")
+        assertNotNull(excelWithTime)
+        assertTrue(excelWithTime!!.hasExplicitTime)
+        Calendar.getInstance().apply {
+            timeInMillis = excelWithTime.millis
+            assertEquals(18, get(Calendar.HOUR_OF_DAY))
+            assertEquals(0, get(Calendar.MINUTE))
+        }
+        val excelDateOnly = StatementExpenseParser.parseDateTimeWithMeta("45658")
+        assertNotNull(excelDateOnly)
+        assertFalse(excelDateOnly!!.hasExplicitTime)
+        Calendar.getInstance().apply {
+            timeInMillis = excelDateOnly.millis
+            assertEquals(12, get(Calendar.HOUR_OF_DAY))
+        }
+
+        // 6. CSV with separate Time column
+        val csvWithTime = """
+            Date,Time,Narration,Debit,Credit
+            05/12/2026,08:15 PM,Swiggy Food Order,420.00,
+        """.trimIndent()
+        val csvSummary = StatementExpenseParser.parseTextContent(csvWithTime, "bank_time.csv")
+        val csvItem = csvSummary.transactions.single()
+        assertTrue(csvItem.hasExplicitTime)
+        assertEquals("05 Dec 2026, 08:15 PM", csvItem.dateLabel)
+
+        // 7. Bank PDF row with leading date and time
+        val bankPdfText = """
+            12/12/2026 07:45 AM UPI/DR/99911122/APOLLO/apollo@okicici 250.00 10000.00
+        """.trimIndent()
+        val bankPdfSummary = StatementExpenseParser.parseFreeformText(bankPdfText, StatementSource.BANK_PDF, "hdfc.pdf")
+        val bankItem = bankPdfSummary.transactions.single()
+        assertTrue(bankItem.hasExplicitTime)
+        assertEquals("12 Dec 2026, 07:45 AM", bankItem.dateLabel)
+
+        // 8. Official GPay PDF row with narrow no-break space
+        val gpayPdfText = """
+            01 Nov, 2026 Paid to Chai Point ₹37
+            09:42${'\u202F'}PM
+            UPI transaction ID: 612345678901
+            Paid by HDFC Bank 1234
+        """.trimIndent()
+        val gpaySummary = StatementExpenseParser.parseFreeformText(gpayPdfText, StatementSource.BANK_PDF, "gpay.pdf")
+        val gpayItem = gpaySummary.transactions.single()
+        assertTrue(gpayItem.hasExplicitTime)
+        assertEquals("01 Nov 2026, 09:42 PM", gpayItem.dateLabel)
+
+        // 9. Receipt OCR draft preserves printed date & time
+        val receiptOcr = """
+            Saravana Bhavan
+            Date: 10/11/2026 Time: 01:25 PM
+            Grand Total: ₹340.00
+        """.trimIndent()
+        val draft = ScanExpenseParser.parseReceiptOcrText(receiptOcr)
+        assertNotNull(draft.entryDateMillis)
+        Calendar.getInstance().apply {
+            timeInMillis = draft.entryDateMillis!!
+            assertEquals(2026, get(Calendar.YEAR))
+            assertEquals(Calendar.NOVEMBER, get(Calendar.MONTH))
+            assertEquals(10, get(Calendar.DAY_OF_MONTH))
+            assertEquals(13, get(Calendar.HOUR_OF_DAY))
+            assertEquals(25, get(Calendar.MINUTE))
+        }
+        // Keep TimeZone imported usage clean if needed
+        assertNotNull(TimeZone.getDefault())
     }
 }

@@ -1016,6 +1016,9 @@ private fun AuthenticatedContraPayShell(
                         onUpdateItemCategory = { txId, cat, customName ->
                             viewModel.updateStatementItemCategory(txId, cat, customName)
                         },
+                        onUpdateItemDateTime = { txId, millis ->
+                            viewModel.updateStatementItemDateTime(txId, millis)
+                        },
                         onAddCustomCategory = { name, onAdded ->
                             viewModel.addCustomCategory(name, onAdded)
                         },

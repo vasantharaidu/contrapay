@@ -21,7 +21,8 @@ data class ScannedExpenseDraft(
     val note: String? = null,
     val source: ScanSource,
     val rawPreview: String? = null,
-    val receiptPath: String? = null
+    val receiptPath: String? = null,
+    val entryDateMillis: Long? = null
 )
 
 /**
@@ -193,6 +194,13 @@ object ScanExpenseParser {
             }
         }.take(200)
 
+        val detectedDateTime = StatementExpenseParser.extractDateTimeFromText(rawText)
+        val reasonableDateMillis = detectedDateTime?.millis?.takeIf { millis ->
+            val min2015 = 1_420_070_400_000L
+            val maxFuture = System.currentTimeMillis() + 86_400_000L
+            millis in min2015..maxFuture
+        }
+
         return ScannedExpenseDraft(
             title = title.take(80),
             amountPaise = amountPaise,
@@ -201,7 +209,8 @@ object ScanExpenseParser {
             payeeUpiId = upiIdMatch,
             note = note,
             source = source,
-            rawPreview = lines.take(4).joinToString(" | ").take(180)
+            rawPreview = lines.take(4).joinToString(" | ").take(180),
+            entryDateMillis = reasonableDateMillis
         )
     }
 

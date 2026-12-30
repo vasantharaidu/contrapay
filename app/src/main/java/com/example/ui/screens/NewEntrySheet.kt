@@ -243,6 +243,7 @@ fun NewEntrySheet(
     var entryDateMillis by remember(existingEntry?.id, prefilledDraft, preselectedBudget?.id) {
         val defaultMillis = when {
             existingEntry != null -> existingEntry.entryDateMillis
+            prefilledDraft?.entryDateMillis != null -> prefilledDraft.entryDateMillis
             preselectedBudget != null &&
                 preselectedBudget.budgetPeriodEnum == com.example.data.BudgetPeriod.MONTHLY &&
                 preselectedBudget.monthKey.isNotBlank() -> {

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.WarningAmber
@@ -51,6 +52,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,9 +70,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,8 +109,10 @@ import com.example.ui.components.formatShortDate
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.viewmodel.StatementImportUiState
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 private enum class TxTypeFilter(val label: String) {
     ALL("All"),
@@ -125,6 +133,7 @@ fun StatementImportScreen(
     onToggleSelectItem: (String) -> Unit,
     onSelectAll: (Boolean, LedgerCategory?, String?) -> Unit,
     onUpdateItemCategory: (String, LedgerCategory, String?) -> Unit,
+    onUpdateItemDateTime: (String, Long) -> Unit = { _, _ -> },
     onAddCustomCategory: (String, (String) -> Unit) -> Unit = { _, _ -> },
     onDeleteImportedMonth: (monthKey: String, monthLabel: String) -> Unit = { _, _ -> },
     onEditImportedEntry: (LedgerEntry) -> Unit = {},
@@ -151,6 +160,10 @@ fun StatementImportScreen(
     var newCategoryDraft by remember { mutableStateOf("") }
     var pendingDeleteMonth by remember { mutableStateOf<Pair<String, String>?>(null) }
     var expandedImportedMonthKey by remember { mutableStateOf<String?>(null) }
+    var dateTimeTargetTx by remember { mutableStateOf<ParsedStatementTransaction?>(null) }
+    var dateTimeWorkingMillis by remember { mutableStateOf(0L) }
+    var showTxDatePicker by remember { mutableStateOf(false) }
+    var showTxTimePicker by remember { mutableStateOf(false) }
 
     val chosenWallet = remember(wallets, selectedWalletId) {
         wallets.firstOrNull { it.id == selectedWalletId } ?: wallets.firstOrNull()
@@ -861,6 +874,11 @@ fun StatementImportScreen(
                         customCategories = customCategories,
                         onToggleSelect = { onToggleSelectItem(tx.id) },
                         onChangeCategory = { cat, customName -> onUpdateItemCategory(tx.id, cat, customName) },
+                        onEditDateTime = {
+                            dateTimeTargetTx = tx
+                            dateTimeWorkingMillis = tx.dateMillis
+                            showTxDatePicker = true
+                        },
                         onRequestAddCategory = {
                             addCategoryTargetTxId = tx.id
                             newCategoryDraft = ""
@@ -891,7 +909,7 @@ fun StatementImportScreen(
                                 )
                             }
                             Text(
-                                text = "• GPay Exports & Screenshots: Merchant/Payee name, Paid vs Received, UPI Transaction ID, and date.",
+                                text = "• GPay Exports & Screenshots: Merchant/Payee name, Paid vs Received, UPI Transaction ID, and exact date & time.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1038,6 +1056,123 @@ fun StatementImportScreen(
             dismissButton = {
                 TextButton(onClick = { pendingDeleteMonth = null }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val activeDateTarget = dateTimeTargetTx
+    if (showTxDatePicker && activeDateTarget != null) {
+        val localCal = remember(dateTimeWorkingMillis) {
+            Calendar.getInstance().apply { timeInMillis = dateTimeWorkingMillis }
+        }
+        val initialUtcMillis = remember(dateTimeWorkingMillis) {
+            Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(
+                    localCal.get(Calendar.YEAR),
+                    localCal.get(Calendar.MONTH),
+                    localCal.get(Calendar.DAY_OF_MONTH)
+                )
+            }.timeInMillis
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = {
+                showTxDatePicker = false
+                dateTimeTargetTx = null
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val selectedUtc = datePickerState.selectedDateMillis
+                        if (selectedUtc != null) {
+                            val utcPicked = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                timeInMillis = selectedUtc
+                            }
+                            val merged = Calendar.getInstance().apply {
+                                timeInMillis = dateTimeWorkingMillis
+                                set(Calendar.YEAR, utcPicked.get(Calendar.YEAR))
+                                set(Calendar.MONTH, utcPicked.get(Calendar.MONTH))
+                                set(Calendar.DAY_OF_MONTH, utcPicked.get(Calendar.DAY_OF_MONTH))
+                            }
+                            dateTimeWorkingMillis = merged.timeInMillis
+                        }
+                        showTxDatePicker = false
+                        showTxTimePicker = true
+                    },
+                    modifier = Modifier.testTag("confirm_stmt_date_button")
+                ) {
+                    Text("Next: Time")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showTxDatePicker = false
+                        dateTimeTargetTx = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showTxTimePicker && activeDateTarget != null) {
+        val localCal = remember(dateTimeWorkingMillis) {
+            Calendar.getInstance().apply { timeInMillis = dateTimeWorkingMillis }
+        }
+        val timePickerState = rememberTimePickerState(
+            initialHour = localCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = localCal.get(Calendar.MINUTE),
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = {
+                showTxTimePicker = false
+                dateTimeTargetTx = null
+            },
+            title = { Text("Set Exact Time") },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = timePickerState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val merged = Calendar.getInstance().apply {
+                            timeInMillis = dateTimeWorkingMillis
+                            set(Calendar.HOUR_OF_DAY, timePickerState.hour)
+                            set(Calendar.MINUTE, timePickerState.minute)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        onUpdateItemDateTime(activeDateTarget.id, merged.timeInMillis)
+                        showTxTimePicker = false
+                        dateTimeTargetTx = null
+                    },
+                    modifier = Modifier.testTag("confirm_stmt_time_button")
+                ) {
+                    Text("Save Date & Time")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        // Save date change even if user skips adjusting time
+                        onUpdateItemDateTime(activeDateTarget.id, dateTimeWorkingMillis)
+                        showTxTimePicker = false
+                        dateTimeTargetTx = null
+                    }
+                ) {
+                    Text("Keep Time")
                 }
             }
         )
@@ -1292,6 +1427,7 @@ private fun StatementTransactionDetailCard(
     customCategories: List<String>,
     onToggleSelect: () -> Unit,
     onChangeCategory: (LedgerCategory, String?) -> Unit,
+    onEditDateTime: () -> Unit,
     onRequestAddCategory: () -> Unit
 ) {
     val tokens = LocalContraSurfaceTokens.current
@@ -1342,11 +1478,34 @@ private fun StatementTransactionDetailCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = tx.dateLabel + (tx.paymentChannel?.let { " • $it" } ?: ""),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onEditDateTime)
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                            .testTag("statement_tx_date_btn_${tx.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = "Edit date and time",
+                            tint = if (tx.hasExplicitTime) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = buildString {
+                                append(tx.dateLabel)
+                                if (!tx.hasExplicitTime) append(" • Add time")
+                                tx.paymentChannel?.let { append(" • $it") }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (tx.hasExplicitTime) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
