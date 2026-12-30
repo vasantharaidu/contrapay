@@ -343,9 +343,13 @@ service cloud.firestore {
               existing().settlementStatus != 'SETTLED' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['settlementStatus', 'note', 'updatedAt'])
             ) ||
-            // Action 2: Edit non-settled entry details
+            // Action 2: Edit non-settled entries OR non-Contra cashbook/imported statement entries
+            // (imported statement rows were historically saved as SETTLED with contraDirection == 'NONE')
             (
-              existing().settlementStatus != 'SETTLED' &&
+              (
+                existing().settlementStatus != 'SETTLED' ||
+                (existing().contraDirection == 'NONE' && (!('contactId' in existing()) || existing().contactId == null))
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'title', 'entryType', 'amountPaise', 'category',
                 'walletId', 'walletName', 'contactId', 'contactName',

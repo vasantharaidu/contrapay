@@ -941,7 +941,7 @@ class ContraPayRepository(
                             "walletId" to wallet.id,
                             "walletName" to safeWalletName,
                             "contraDirection" to ContraDirection.NONE.name,
-                            "settlementStatus" to SettlementStatus.SETTLED.name,
+                            "settlementStatus" to SettlementStatus.NONE.name,
                             "note" to safeNote,
                             "entryDateMillis" to safeDateMillis,
                             "createdAt" to serverTimestampValue(),

@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountWallet
 import com.example.data.BudgetReminderHelper
+import com.example.data.EntryType
 import com.example.data.LedgerEntry
 import com.example.data.StatementExporter
 import com.example.data.WalletType
@@ -122,6 +123,7 @@ fun LedgerHomeScreen(
 
     var editingWallet by remember { mutableStateOf<AccountWallet?>(null) }
     var showAddWalletDialog by remember { mutableStateOf(false) }
+    var entrySourceFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Manual, 2 = Imported
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -621,21 +623,64 @@ fun LedgerHomeScreen(
 
         // Recent Entries Section
         item(key = "recent_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Recent Cashbook Entries",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "${data.entries.size} total",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            val manualEntries = remember(data.entries) { data.entries.filter { !it.isImported } }
+            val importedEntries = remember(data.entries) { data.entries.filter { it.isImported } }
+            val manualSpend = remember(manualEntries) {
+                manualEntries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
+            }
+            val importedSpend = remember(importedEntries) {
+                importedEntries.filter { it.entryTypeEnum == EntryType.DEBIT_SELAVU }.sumOf { it.amountPaise }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent Cashbook Entries",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "${data.entries.size} total",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (importedEntries.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(key = "src_all") {
+                            FilterChip(
+                                selected = entrySourceFilter == 0,
+                                onClick = { entrySourceFilter = 0 },
+                                label = { Text("All (${data.entries.size})") },
+                                modifier = Modifier.testTag("home_filter_src_all")
+                            )
+                        }
+                        item(key = "src_manual") {
+                            FilterChip(
+                                selected = entrySourceFilter == 1,
+                                onClick = { entrySourceFilter = 1 },
+                                label = { Text("Manual (${manualEntries.size})") },
+                                modifier = Modifier.testTag("home_filter_src_manual")
+                            )
+                        }
+                        item(key = "src_imported") {
+                            FilterChip(
+                                selected = entrySourceFilter == 2,
+                                onClick = { entrySourceFilter = 2 },
+                                label = { Text("Imported (${importedEntries.size})") },
+                                modifier = Modifier.testTag("home_filter_src_imported")
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Spent • Manual: ${ContraPaiseEngine.formatInr(manualSpend)}  |  Imported: ${ContraPaiseEngine.formatInr(importedSpend)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -685,12 +730,28 @@ fun LedgerHomeScreen(
                 }
             }
         } else {
-            items(data.entries.take(25), key = { it.id }) { entry ->
-                LedgerEntryRow(
-                    entry = entry,
-                    onClick = { onEditEntry(entry) },
-                    modifier = Modifier.testTag("ledger_entry_${entry.id}")
-                )
+            val filteredEntries = when (entrySourceFilter) {
+                1 -> data.entries.filter { !it.isImported }
+                2 -> data.entries.filter { it.isImported }
+                else -> data.entries
+            }
+            if (filteredEntries.isEmpty()) {
+                item(key = "empty_filtered_entries") {
+                    Text(
+                        text = if (entrySourceFilter == 1) "No manually added entries yet." else "No imported entries yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(filteredEntries.take(30), key = { it.id }) { entry ->
+                    LedgerEntryRow(
+                        entry = entry,
+                        onClick = { onEditEntry(entry) },
+                        modifier = Modifier.testTag("ledger_entry_${entry.id}")
+                    )
+                }
             }
         }
     }

@@ -6,13 +6,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
@@ -23,6 +26,8 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -223,6 +228,8 @@ fun UnifiedLedgerRow(
     tone: BadgeTone,
     statusIcon: ImageVector? = null,
     amountPrefix: String = "",
+    sourceTagLabel: String? = null,
+    isImportedEntry: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -241,6 +248,17 @@ fun UnifiedLedgerRow(
         BadgeTone.AWAITING -> tokens.awaitingAccent
         BadgeTone.NEUTRAL -> MaterialTheme.colorScheme.onPrimaryContainer
     }
+    val importedAccent = MaterialTheme.colorScheme.secondary
+    val rowBg = if (isImportedEntry) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.16f)
+    } else {
+        tokens.cardSurface
+    }
+    val rowBorder = if (isImportedEntry) {
+        BorderStroke(tokens.borderWidth, importedAccent.copy(alpha = 0.35f))
+    } else {
+        BorderStroke(tokens.borderWidth, tokens.cardBorder)
+    }
 
     Surface(
         modifier = modifier
@@ -248,67 +266,122 @@ fun UnifiedLedgerRow(
             .defaultMinSize(minHeight = 68.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(tokens.cornerRadius),
-        color = tokens.cardSurface,
-        border = BorderStroke(tokens.borderWidth, tokens.cardBorder)
+        color = rowBg,
+        border = rowBorder
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Zone 1: Left 40.dp rounded category/account icon badge
-            Box(
+            if (isImportedEntry) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .fillMaxHeight()
+                        .background(importedAccent.copy(alpha = 0.78f))
+                )
+            }
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(iconContainerBg),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+                // Zone 1: Left 40.dp rounded category/account icon badge
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(iconContainerBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
-            // Zone 2: Center 1-line SemiBold title + 1-line account/contact & date metadata
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                // Zone 2: Center title + metadata + crisp Imported / Manual origin badge
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!sourceTagLabel.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isImportedEntry) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isImportedEntry) Icons.Default.FileUpload else Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = if (isImportedEntry) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = sourceTagLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isImportedEntry) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
 
-            // Zone 3: Right-aligned tabular INR amount + semantic status badge
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = "$amountPrefix${ContraPaiseEngine.formatInr(amountPaise)}",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                SemanticStatusPill(
-                    label = statusLabel,
-                    tone = tone,
-                    icon = statusIcon
-                )
+                // Zone 3: Right-aligned tabular INR amount + semantic status badge
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "$amountPrefix${ContraPaiseEngine.formatInr(amountPaise)}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SemanticStatusPill(
+                        label = statusLabel,
+                        tone = tone,
+                        icon = statusIcon
+                    )
+                }
             }
         }
     }
@@ -348,13 +421,26 @@ fun LedgerEntryRow(
     val contactPart = entry.contactName?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
     val spentByPart = entry.spentByName?.takeIf { it.isNotBlank() }?.let { "By $it • " } ?: ""
     val customCatPart = entry.customCategoryName?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
-    val importSourcePart = entry.importSourceLabel?.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
     val itemGroupPart = if (type == EntryType.DEBIT_SELAVU && entry.customCategoryName.isNullOrBlank()) {
         val grouped = com.example.domain.ExpenseItemNormalizer.normalizeItemName(entry.title, entry.categoryEnum)
         if (!grouped.equals(entry.title.trim(), ignoreCase = true)) "$grouped • " else ""
     } else ""
-    val billPart = if (!entry.receiptPath.isNullOrBlank()) " • Bill Attached" else ""
-    val subtitle = "$customCatPart$itemGroupPart$spentByPart$contactPart${entry.walletName} • ${formatShortDate(entry.entryDateMillis)}$importSourcePart$billPart"
+    val billPart = if (!entry.receiptPath.isNullOrBlank()) " • Bill" else ""
+    val subtitle = "$customCatPart$itemGroupPart$spentByPart$contactPart${entry.walletName} • ${formatShortDate(entry.entryDateMillis)}$billPart"
+
+    val isImported = entry.isImported
+    val originBadgeLabel = if (isImported) {
+        val raw = entry.importSourceLabel.orEmpty()
+        val shortSource = raw
+            .removePrefix("Imported from ")
+            .replace("Bank Statement", "Bank")
+            .replace("Bank SMS", "SMS")
+            .trim()
+            .ifBlank { "Statement" }
+        "Imported • $shortSource"
+    } else {
+        "Manual"
+    }
 
     UnifiedLedgerRow(
         icon = categoryIcon(entry.categoryEnum),
@@ -365,6 +451,8 @@ fun LedgerEntryRow(
         tone = badgeTone,
         statusIcon = badgeIcon,
         amountPrefix = prefix,
+        sourceTagLabel = originBadgeLabel,
+        isImportedEntry = isImported,
         onClick = onClick,
         modifier = modifier
     )
