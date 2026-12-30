@@ -383,6 +383,7 @@ fun AppUpdateSubScreen(
                                 RemoteUpdateStatusBanner(
                                     updateState = updateState,
                                     playUpdateState = playUpdateState,
+                                    shareDownloadInfo = shareDownloadInfo,
                                     onOpenVerifiedLink = { url ->
                                         AppUpdateManager.openVerifiedUpdateUrl(context, url)
                                             .onFailure { onShowMessage("Could not open update link") }
@@ -419,13 +420,28 @@ fun AppUpdateSubScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "In-App Update Installation Mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
+                                Spacer(Modifier.width(8.dp))
+                                SemanticStatusPill(label = "Play Store Only", tone = BadgeTone.NEUTRAL)
+                            }
+                        }
                         Text(
-                            text = "In-App Update Installation Mode",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Choose how ContraPay applies official Google Play updates directly inside the app.",
+                            text = if (playUpdateState is PlayInAppUpdateState.NotManagedByPlay) {
+                                "Your current copy was installed outside Google Play. These settings activate automatically once you install ContraPay from Google Play."
+                            } else {
+                                "Choose how ContraPay applies official Google Play updates directly inside the app."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -628,6 +644,7 @@ private fun InstallModeOptionRow(
 private fun RemoteUpdateStatusBanner(
     updateState: UpdateCheckState,
     playUpdateState: PlayInAppUpdateState,
+    shareDownloadInfo: AppUpdateManager.ShareDownloadInfo,
     onOpenVerifiedLink: (String) -> Unit
 ) {
     when {
@@ -705,13 +722,21 @@ private fun RemoteUpdateStatusBanner(
                         )
                     }
                 }
+                val resolvedDirectApkUrl = latest.apkDownloadUrl?.takeIf { it.isNotBlank() }
+                    ?: shareDownloadInfo.downloadUrl.takeIf {
+                        shareDownloadInfo.isDirectApkFile &&
+                            shareDownloadInfo.versionLabel.equals(latest.displayVersionLabel, ignoreCase = true)
+                    }
+                val targetUrl = resolvedDirectApkUrl
+                    ?: latest.releaseUrl
+                    ?: AppUpdateManager.RELEASES_PAGE_URL
+                val buttonLabel = if (resolvedDirectApkUrl != null) {
+                    "Download ${latest.displayVersionLabel} APK"
+                } else {
+                    "Open ${latest.displayVersionLabel} Release"
+                }
                 Button(
-                    onClick = {
-                        val targetUrl = latest.apkDownloadUrl
-                            ?: latest.releaseUrl
-                            ?: AppUpdateManager.RELEASES_PAGE_URL
-                        onOpenVerifiedLink(targetUrl)
-                    },
+                    onClick = { onOpenVerifiedLink(targetUrl) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -719,7 +744,7 @@ private fun RemoteUpdateStatusBanner(
                 ) {
                     Icon(Icons.Default.CloudDownload, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Open ${latest.displayVersionLabel} Update")
+                    Text(buttonLabel)
                 }
             }
         }

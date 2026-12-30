@@ -401,6 +401,19 @@ object AppUpdateManager {
             )
         }
 
+        val latestCandidate = (cachedState as? UpdateCheckState.UpdateAvailable)?.latestRelease
+        if (latestCandidate != null && !latestCandidate.isActionsBuild) {
+            val tag = "v${latestCandidate.normalizedVersion}"
+            val expectedApkUrl = "$REPO_BASE_URL/releases/download/$tag/ContraPay-$tag.apk"
+            if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
+                return@withContext ShareDownloadInfo(
+                    downloadUrl = expectedApkUrl,
+                    versionLabel = latestCandidate.displayVersionLabel,
+                    isDirectApkFile = true
+                )
+            }
+        }
+
         val latestRedirect = runCatching { fetchLatestReleaseViaRedirect() }.getOrNull()
         if (latestRedirect != null) {
             val tag = "v${latestRedirect.normalizedVersion}"
