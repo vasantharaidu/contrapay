@@ -66,6 +66,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.DiagnosticLogStore
+import com.example.ui.components.AnimatedContraPayLogo
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -327,19 +328,18 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_contrapay_hero_1797099022291),
-                        contentDescription = "ContraPay app brand banner",
+                    AnimatedContraPayLogo(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(190.dp)
+                            .height(205.dp)
                             .clip(
                                 RoundedCornerShape(
                                     topStart = tokens.cornerRadius,
                                     topEnd = tokens.cornerRadius
                                 )
-                            ),
-                        contentScale = ContentScale.Crop
+                            )
+                            .testTag("auth_animated_logo"),
+                        contentDescriptionText = "ContraPay animated logo"
                     )
                     Column(
                         modifier = Modifier

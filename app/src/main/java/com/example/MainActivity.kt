@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -17,7 +18,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +41,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -69,9 +75,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -132,6 +140,7 @@ import com.example.ui.screens.ScanExpenseScreen
 import com.example.ui.screens.StatementImportScreen
 import com.example.ui.screens.ThemeStudioScreen
 import com.example.ui.screens.UpdateAvailableDialog
+import com.example.ui.components.AnimatedContraPayLogo
 import com.example.ui.theme.ActiveThemeConfig
 import com.example.ui.theme.ContraPayAppTheme
 import com.example.ui.theme.LocalContraSurfaceTokens
@@ -453,6 +462,12 @@ private fun ContraPayRoot(
         }
     }
 
+    var showOpeningSplash by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(2200L)
+        showOpeningSplash = false
+    }
+
     ContraPayAppTheme(config = persistedTheme) {
         val tokens = LocalContraSurfaceTokens.current
         val signedInUser = currentUser
@@ -462,6 +477,7 @@ private fun ContraPayRoot(
                 (loadedCompletedUids != null && signedInUser.uid !in loadedCompletedUids)
             )
 
+        Box(modifier = Modifier.fillMaxSize()) {
         when {
             isSigningOut -> {
                 Box(
@@ -604,6 +620,33 @@ private fun ContraPayRoot(
                     )
                 }
             }
+        }
+
+        // Opening Splash Screen featuring the animated ContraPay GIF logo
+        AnimatedVisibility(
+            visible = showOpeningSplash,
+            exit = fadeOut(animationSpec = tween(durationMillis = 360))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFF1F1F2))
+                    .clickable { showOpeningSplash = false }
+                    .testTag("opening_splash_screen"),
+                contentAlignment = Alignment.Center
+            ) {
+                AnimatedContraPayLogo(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .height(260.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .testTag("opening_splash_logo"),
+                    loopInfinitely = true,
+                    contentDescriptionText = "ContraPay opening logo"
+                )
+            }
+        }
         }
     }
 }
@@ -786,19 +829,24 @@ private fun AuthenticatedContraPayShell(
     var hasAutoCheckedOnLaunch by remember { mutableStateOf(false) }
     var hasAutoStartedGitHubDownload by remember { mutableStateOf(false) }
 
+    val activity = context as? Activity
+    val latestUpdatePrefs by rememberUpdatedState(updatePrefs)
+    val latestActivity by rememberUpdatedState(activity)
     val lifecycleOwner = LocalLifecycleOwner.current
     var triggerUpdateCheckRef by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
-    DisposableEffect(lifecycleOwner, playUpdateController, gitHubApkInstaller, updatePrefs.autoCheckOnLaunch, updatePrefs.lastCheckedMillis) {
+    DisposableEffect(lifecycleOwner, playUpdateController, gitHubApkInstaller) {
         playUpdateController.register()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 playUpdateController.resumePendingUpdateIfNeeded(playUpdateLauncher)
-                gitHubApkInstaller.resumePendingInstallIfPermitted { msg ->
+                gitHubApkInstaller.resumePendingInstallIfPermitted(
+                    activityContext = latestActivity
+                ) { msg ->
                     viewModel.showMessage(msg)
                 }
                 val staleAfterMs = 6L * 60L * 60L * 1000L
-                val isStale = System.currentTimeMillis() - updatePrefs.lastCheckedMillis > staleAfterMs
-                if (updatePrefs.autoCheckOnLaunch && isStale && hasAutoCheckedOnLaunch) {
+                val isStale = System.currentTimeMillis() - latestUpdatePrefs.lastCheckedMillis > staleAfterMs
+                if (latestUpdatePrefs.autoCheckOnLaunch && isStale && hasAutoCheckedOnLaunch) {
                     triggerUpdateCheckRef?.invoke(true)
                 }
             }
@@ -908,10 +956,12 @@ private fun AuthenticatedContraPayShell(
                                 !gitHubApkInstaller.isBusy()
                             ) {
                                 hasAutoStartedGitHubDownload = true
-                                viewModel.showMessage("Downloading ContraPay ${result.latestRelease.displayVersionLabel} inside app…")
+                                viewModel.showMessage("Downloading ContraPay ${result.latestRelease.displayVersionLabel} in background…")
                                 gitHubApkInstaller.startDownloadAndInstall(
                                     release = result.latestRelease,
                                     cachedUpdateState = result,
+                                    autoLaunchInstallerWhenReady = false,
+                                    activityContext = activity,
                                     onStatusMessage = { msg -> viewModel.showMessage(msg) }
                                 )
                             } else {
@@ -927,6 +977,8 @@ private fun AuthenticatedContraPayShell(
                             gitHubApkInstaller.startDownloadAndInstall(
                                 release = result.latestRelease,
                                 cachedUpdateState = result,
+                                autoLaunchInstallerWhenReady = false,
+                                activityContext = activity,
                                 onStatusMessage = { msg -> viewModel.showMessage(msg) }
                             )
                         } else {
@@ -1081,6 +1133,8 @@ private fun AuthenticatedContraPayShell(
                                 gitHubApkInstaller.startDownloadAndInstall(
                                     release = latestRelease,
                                     cachedUpdateState = updateCheckState,
+                                    autoLaunchInstallerWhenReady = true,
+                                    activityContext = activity,
                                     onStatusMessage = { msg -> viewModel.showMessage(msg) }
                                 )
                             } else {
@@ -1096,11 +1150,15 @@ private fun AuthenticatedContraPayShell(
                         gitHubApkInstaller.startDownloadAndInstall(
                             release = release,
                             cachedUpdateState = updateCheckState,
+                            autoLaunchInstallerWhenReady = true,
+                            activityContext = activity,
                             onStatusMessage = { msg -> viewModel.showMessage(msg) }
                         )
                     },
                     onInstallDownloadedGitHubApk = {
-                        gitHubApkInstaller.installDownloadedApk { msg -> viewModel.showMessage(msg) }
+                        gitHubApkInstaller.installDownloadedApk(
+                            activityContext = activity
+                        ) { msg -> viewModel.showMessage(msg) }
                     },
                     onGrantInstallPermission = {
                         gitHubApkInstaller.openInstallUnknownAppsSettings()
@@ -1801,6 +1859,8 @@ private fun AuthenticatedContraPayShell(
                     gitHubApkInstaller.startDownloadAndInstall(
                         release = availableUpdate.latestRelease,
                         cachedUpdateState = availableUpdate,
+                        autoLaunchInstallerWhenReady = true,
+                        activityContext = activity,
                         onStatusMessage = { msg -> viewModel.showMessage(msg) }
                     )
                     activeSubScreen = ProfileSubScreen.APP_UPDATE
@@ -1876,14 +1936,16 @@ private fun AuthenticatedContraPayShell(
                     title = { androidx.compose.material3.Text("Update Ready to Install") },
                     text = {
                         androidx.compose.material3.Text(
-                            "${currentGitHubState.versionLabel} has finished downloading inside ContraPay. Tap Install Now to apply it."
+                            "${currentGitHubState.versionLabel} has finished downloading inside ContraPay. Tap Install Now — Android will briefly close ContraPay to apply the update, then tap Open to return with all your data safe."
                         )
                     },
                     confirmButton = {
                         androidx.compose.material3.Button(
                             onClick = {
                                 dismissGitHubReadyPrompt = true
-                                gitHubApkInstaller.installDownloadedApk { msg -> viewModel.showMessage(msg) }
+                                gitHubApkInstaller.installDownloadedApk(
+                                    activityContext = activity
+                                ) { msg -> viewModel.showMessage(msg) }
                             },
                             modifier = Modifier.testTag("github_dialog_install_now_button")
                         ) {

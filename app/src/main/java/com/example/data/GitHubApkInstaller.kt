@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +122,8 @@ class GitHubApkInstaller(private val appContext: Context) {
     fun startDownloadAndInstall(
         release: AppReleaseNote,
         cachedUpdateState: UpdateCheckState? = null,
+        autoLaunchInstallerWhenReady: Boolean = true,
+        activityContext: Activity? = null,
         onStatusMessage: (String) -> Unit = {}
     ) {
         if (isBusy()) return
@@ -131,7 +136,13 @@ class GitHubApkInstaller(private val appContext: Context) {
             existingReady.apkFile.exists() &&
             existingReady.apkFile.length() > MIN_VALID_APK_BYTES
         ) {
-            triggerInstallOrRequestPermission(existingReady.apkFile, versionLabel, onStatusMessage)
+            triggerInstallOrRequestPermission(
+                apkFile = existingReady.apkFile,
+                versionLabel = versionLabel,
+                autoLaunchInstaller = autoLaunchInstallerWhenReady,
+                activityContext = activityContext,
+                onStatusMessage = onStatusMessage
+            )
             return
         }
 
@@ -161,20 +172,32 @@ class GitHubApkInstaller(private val appContext: Context) {
             }
 
             val downloadResult = withContext(Dispatchers.IO) {
-                runCatching {
-                    downloadVerifiedApk(apkUrl, release) { downloaded, total ->
-                        _state.value = GitHubApkInstallState.Downloading(
-                            versionLabel = versionLabel,
-                            bytesDownloaded = downloaded,
-                            totalBytes = total
-                        )
-                    }
+                try {
+                    Result.success(
+                        downloadVerifiedApk(apkUrl, release) { downloaded, total ->
+                            _state.value = GitHubApkInstallState.Downloading(
+                                versionLabel = versionLabel,
+                                bytesDownloaded = downloaded,
+                                totalBytes = total
+                            )
+                        }
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Result.failure(t)
                 }
             }
 
             downloadResult
                 .onSuccess { apkFile ->
-                    triggerInstallOrRequestPermission(apkFile, versionLabel, onStatusMessage)
+                    triggerInstallOrRequestPermission(
+                        apkFile = apkFile,
+                        versionLabel = versionLabel,
+                        autoLaunchInstaller = autoLaunchInstallerWhenReady,
+                        activityContext = activityContext,
+                        onStatusMessage = onStatusMessage
+                    )
                 }
                 .onFailure { err ->
                     val fallback = release.releaseUrl?.takeIf { AppUpdateManager.isVerifiedContraPayUrl(it) }
@@ -192,7 +215,10 @@ class GitHubApkInstaller(private val appContext: Context) {
         }
     }
 
-    fun resumePendingInstallIfPermitted(onStatusMessage: (String) -> Unit = {}): Boolean {
+    fun resumePendingInstallIfPermitted(
+        activityContext: Activity? = null,
+        onStatusMessage: (String) -> Unit = {}
+    ): Boolean {
         val apk = pendingPermissionApk ?: return false
         val version = pendingPermissionVersion ?: "Update"
         if (!apk.exists() || !canRequestPackageInstalls()) return false
@@ -200,14 +226,17 @@ class GitHubApkInstaller(private val appContext: Context) {
         pendingPermissionApk = null
         pendingPermissionVersion = null
         _state.value = GitHubApkInstallState.ReadyToInstall(apk, version)
-        val result = launchSystemInstaller(apk)
+        val result = launchSystemInstaller(apk, activityContext)
         result.onFailure {
             onStatusMessage("Could not open Android installer. Tap Install Now to retry.")
         }
         return result.isSuccess
     }
 
-    fun installDownloadedApk(onStatusMessage: (String) -> Unit = {}): Boolean {
+    fun installDownloadedApk(
+        activityContext: Activity? = null,
+        onStatusMessage: (String) -> Unit = {}
+    ): Boolean {
         val current = _state.value
         val (apk, version) = when (current) {
             is GitHubApkInstallState.ReadyToInstall -> current.apkFile to current.versionLabel
@@ -219,12 +248,20 @@ class GitHubApkInstaller(private val appContext: Context) {
             onStatusMessage("Update file expired. Please download again.")
             return false
         }
-        return triggerInstallOrRequestPermission(apk, version, onStatusMessage)
+        return triggerInstallOrRequestPermission(
+            apkFile = apk,
+            versionLabel = version,
+            autoLaunchInstaller = true,
+            activityContext = activityContext,
+            onStatusMessage = onStatusMessage
+        )
     }
 
     private fun triggerInstallOrRequestPermission(
         apkFile: File,
         versionLabel: String,
+        autoLaunchInstaller: Boolean,
+        activityContext: Activity?,
         onStatusMessage: (String) -> Unit
     ): Boolean {
         if (!canRequestPackageInstalls()) {
@@ -238,7 +275,11 @@ class GitHubApkInstaller(private val appContext: Context) {
         pendingPermissionApk = null
         pendingPermissionVersion = null
         _state.value = GitHubApkInstallState.ReadyToInstall(apkFile, versionLabel)
-        val result = launchSystemInstaller(apkFile)
+        if (!autoLaunchInstaller) {
+            onStatusMessage("$versionLabel ready — tap Install Now to apply")
+            return true
+        }
+        val result = launchSystemInstaller(apkFile, activityContext)
         result.onFailure { err ->
             _state.value = GitHubApkInstallState.Failed(
                 message = err.message ?: "Could not launch Android package installer.",
@@ -250,18 +291,49 @@ class GitHubApkInstaller(private val appContext: Context) {
         return result.isSuccess
     }
 
-    private fun launchSystemInstaller(apkFile: File): Result<Unit> = runCatching {
+    private fun launchSystemInstaller(
+        apkFile: File,
+        activityContext: Activity? = null
+    ): Result<Unit> = runCatching {
+        if (!apkFile.exists() || apkFile.length() < MIN_VALID_APK_BYTES) {
+            throw IllegalStateException("Update file is missing or incomplete. Please download again.")
+        }
+        if (!hasZipApkHeader(apkFile)) {
+            throw IllegalStateException("Update file is corrupted. Please download again.")
+        }
         val apkUri = FileProvider.getUriForFile(
             appContext,
             "${appContext.packageName}.fileprovider",
             apkFile
         )
+        val launcherContext: Context = activityContext?.takeIf { !it.isFinishing && !it.isDestroyed } ?: appContext
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, APK_MIME_TYPE)
+            clipData = ClipData.newRawUri("ContraPay Update", apkUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launcherContext !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
         }
-        appContext.startActivity(installIntent)
+        val pm = appContext.packageManager
+        val resolvedActivities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(installIntent, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(installIntent, 0)
+        }
+        if (resolvedActivities.isEmpty()) {
+            throw IllegalStateException("No Android package installer is available on this device.")
+        }
+        // Explicitly grant temporary read permission to every resolved installer package (fixes OEM crashes)
+        for (info in resolvedActivities) {
+            val targetPkg = info.activityInfo?.packageName ?: continue
+            runCatching {
+                appContext.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        launcherContext.startActivity(installIntent)
     }
 
     private suspend fun resolveDirectApkUrl(

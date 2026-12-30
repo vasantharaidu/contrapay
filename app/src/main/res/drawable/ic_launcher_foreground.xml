@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_contrapay_logo_1797099021593"
+        android:drawable="@drawable/ic_contrapay_logo_anim_static"
         android:gravity="center" />
 </layer-list>

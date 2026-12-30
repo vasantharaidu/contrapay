@@ -69,6 +69,7 @@ import com.example.data.InAppUpdateMode
 import com.example.data.PlayInAppUpdateState
 import com.example.data.UpdateCheckState
 import com.example.data.UpdatePreferences
+import com.example.ui.components.AnimatedContraPayLogo
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.SemanticStatusPill
@@ -175,6 +176,14 @@ fun AppUpdateSubScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        AnimatedContraPayLogo(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(145.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .testTag("app_update_animated_logo"),
+                            contentDescriptionText = "ContraPay animated logo"
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -807,7 +816,7 @@ private fun GitHubInstallStatusCard(
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Tap below to open Android's update prompt and install ${state.versionLabel} right away. Your data stays safe.",
+                    text = "Tap below to open Android's update prompt for ${state.versionLabel}. Android will briefly close ContraPay while swapping the update — then tap Open (or the notification) to return with all your data safe.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
