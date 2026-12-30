@@ -1,7 +1,15 @@
 package com.example
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -133,18 +141,122 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private data class IncomingSharedStatement(
+    val id: Long,
+    val fileUri: Uri? = null,
+    val isImage: Boolean = false,
+    val plainText: String? = null,
+    val sourceLabel: String = "Shared Statement"
+)
+
 class MainActivity : ComponentActivity() {
+    private val _incomingShared = MutableStateFlow<IncomingSharedStatement?>(null)
+    private val incomingShared: StateFlow<IncomingSharedStatement?> = _incomingShared.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
         setContent {
-            ContraPayRoot()
+            val shared by incomingShared.collectAsStateWithLifecycle()
+            ContraPayRoot(
+                incomingShared = shared,
+                onConsumeIncomingShared = { _incomingShared.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        val mime = intent.type?.lowercase().orEmpty()
+
+        when (action) {
+            Intent.ACTION_VIEW -> {
+                val rawUri = intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri ?: return
+                dispatchIncomingUri(rawUri, mime)
+            }
+            Intent.ACTION_SEND -> {
+                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                if (streamUri != null) {
+                    dispatchIncomingUri(streamUri, mime)
+                } else {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                    if (!sharedText.isNullOrBlank()) {
+                        _incomingShared.value = IncomingSharedStatement(
+                            id = System.nanoTime(),
+                            plainText = sharedText,
+                            sourceLabel = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
+                                ?: "Shared Bank / UPI Text"
+                        )
+                    }
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val firstUri = uris?.firstOrNull()
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                    ?: return
+                dispatchIncomingUri(firstUri, mime)
+            }
+        }
+    }
+
+    private fun dispatchIncomingUri(rawUri: Uri, declaredMime: String) {
+        val resolvedMime = runCatching { contentResolver.getType(rawUri)?.lowercase().orEmpty() }.getOrDefault("")
+            .ifBlank { declaredMime }
+        val displayName = com.example.domain.StatementPdfAndFileReader.queryDisplayName(this, rawUri)
+            ?.takeIf { it.isNotBlank() }
+            ?: "shared_statement"
+        val safeName = displayName.replace(Regex("""[^A-Za-z0-9._ -]"""), "_").take(80).ifBlank { "shared_statement" }
+        val lowerName = safeName.lowercase()
+        val isImage = resolvedMime.startsWith("image/") ||
+            lowerName.endsWith(".png") || lowerName.endsWith(".jpg") ||
+            lowerName.endsWith(".jpeg") || lowerName.endsWith(".webp")
+
+        // Copy off the main thread into private app cache while temporary URI read permission is active
+        // so opening after Google Sign-In or Activity recreation never hits SecurityException.
+        lifecycleScope.launch(Dispatchers.IO) {
+            val cachedUri = runCatching {
+                val rootDir = File(cacheDir, "shared_imports").apply { mkdirs() }
+                val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+                rootDir.listFiles()?.forEach { old ->
+                    if (old.lastModified() < cutoff) old.deleteRecursively()
+                }
+                val dir = File(rootDir, System.currentTimeMillis().toString()).apply { mkdirs() }
+                val target = File(dir, safeName)
+                contentResolver.openInputStream(rawUri)?.use { input ->
+                    target.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: error("Empty stream")
+                Uri.fromFile(target)
+            }.getOrElse { rawUri }
+
+            _incomingShared.value = IncomingSharedStatement(
+                id = System.nanoTime(),
+                fileUri = cachedUri,
+                isImage = isImage,
+                sourceLabel = displayName
+            )
         }
     }
 }
 
 @Composable
-private fun ContraPayRoot() {
+private fun ContraPayRoot(
+    incomingShared: IncomingSharedStatement? = null,
+    onConsumeIncomingShared: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -229,7 +341,26 @@ private fun ContraPayRoot() {
 
     var pendingPickedStatementUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPickedStatementImageUriStr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingIncomingStatementText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingIncomingStatementTextLabel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Shared Statement") }
     var pendingStatementLauncherError by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(incomingShared?.id) {
+        val shared = incomingShared ?: return@LaunchedEffect
+        when {
+            shared.fileUri != null && shared.isImage -> {
+                pendingPickedStatementImageUriStr = shared.fileUri.toString()
+            }
+            shared.fileUri != null -> {
+                pendingPickedStatementUriStr = shared.fileUri.toString()
+            }
+            !shared.plainText.isNullOrBlank() -> {
+                pendingIncomingStatementText = shared.plainText
+                pendingIncomingStatementTextLabel = shared.sourceLabel
+            }
+        }
+        onConsumeIncomingShared()
+    }
 
     val pendingPickedStatementUri = remember(pendingPickedStatementUriStr) {
         pendingPickedStatementUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -460,6 +591,9 @@ private fun ContraPayRoot() {
                         onConsumePickedStatementUri = { pendingPickedStatementUriStr = null },
                         pendingPickedStatementImageUri = pendingPickedStatementImageUri,
                         onConsumePickedStatementImageUri = { pendingPickedStatementImageUriStr = null },
+                        pendingIncomingStatementText = pendingIncomingStatementText,
+                        pendingIncomingStatementTextLabel = pendingIncomingStatementTextLabel,
+                        onConsumeIncomingStatementText = { pendingIncomingStatementText = null },
                         pendingStatementLauncherError = pendingStatementLauncherError,
                         onConsumeStatementLauncherError = { pendingStatementLauncherError = null },
                         onRequestPickStatementFile = launchPickStatementFile,
@@ -493,6 +627,9 @@ private fun AuthenticatedContraPayShell(
     onConsumePickedStatementUri: () -> Unit,
     pendingPickedStatementImageUri: Uri?,
     onConsumePickedStatementImageUri: () -> Unit,
+    pendingIncomingStatementText: String?,
+    pendingIncomingStatementTextLabel: String,
+    onConsumeIncomingStatementText: () -> Unit,
     pendingStatementLauncherError: String?,
     onConsumeStatementLauncherError: () -> Unit,
     onRequestPickStatementFile: () -> Unit,
@@ -600,6 +737,14 @@ private fun AuthenticatedContraPayShell(
             activeSubScreen = ProfileSubScreen.STATEMENT_ANALYZER
             viewModel.analyzeStatementScreenshotUri(context, uri)
             onConsumePickedStatementImageUri()
+        }
+    }
+    LaunchedEffect(pendingIncomingStatementText) {
+        val text = pendingIncomingStatementText
+        if (!text.isNullOrBlank()) {
+            activeSubScreen = ProfileSubScreen.STATEMENT_ANALYZER
+            viewModel.analyzeStatementText(text, sourceLabel = pendingIncomingStatementTextLabel)
+            onConsumeIncomingStatementText()
         }
     }
     LaunchedEffect(pendingStatementLauncherError) {

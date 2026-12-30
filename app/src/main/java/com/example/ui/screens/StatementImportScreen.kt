@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -299,12 +301,16 @@ fun StatementImportScreen(
                             enabled = !state.isAnalyzing && !state.isImporting,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("statement_pick_file_button")
                         ) {
                             Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Upload Statement File (PDF / CSV / Excel / GPay)")
+                            Text(
+                                text = "Upload PDF / CSV / Excel / GPay",
+                                maxLines = 2,
+                                textAlign = TextAlign.Center
+                            )
                         }
 
                         Row(
@@ -472,7 +478,13 @@ fun StatementImportScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$monthPeriodLabel • ${monthScopedTransactions.size} transactions (${monthScopedTransactions.count { it.entryType == EntryType.DEBIT_SELAVU }} expenses • ${monthScopedTransactions.count { it.entryType == EntryType.CREDIT_VARAVU }} credits)",
+                                        text = buildString {
+                                            val expCount = monthScopedTransactions.count { it.entryType == EntryType.DEBIT_SELAVU }
+                                            val crCount = monthScopedTransactions.count { it.entryType == EntryType.CREDIT_VARAVU }
+                                            val selfCount = monthScopedTransactions.count { it.entryType == EntryType.CONTRA_OFFSET }
+                                            append("$monthPeriodLabel • $expCount expenses • $crCount credits")
+                                            if (selfCount > 0) append(" • $selfCount self transfer(s) excluded")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -481,6 +493,23 @@ fun StatementImportScreen(
                                     label = summary.sourceType.label,
                                     tone = BadgeTone.CONTRA
                                 )
+                            }
+
+                            if (summary.selfTransferCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("statement_self_transfer_notice")
+                                ) {
+                                    Text(
+                                        text = "${summary.selfTransferCount} self transfer(s) detected and excluded from totals & categories to match your Google Pay summary.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
                             }
 
                             if (availableMonths.isNotEmpty()) {
@@ -892,6 +921,22 @@ private fun StatementTransactionDetailCard(
     val tokens = LocalContraSurfaceTokens.current
     var showCategoryMenu by remember { mutableStateOf(false) }
     val isCredit = tx.entryType == EntryType.CREDIT_VARAVU
+    val isSelfTransfer = tx.entryType == EntryType.CONTRA_OFFSET
+    val amountAccent = when {
+        isSelfTransfer -> MaterialTheme.colorScheme.onSurfaceVariant
+        isCredit -> tokens.receivableAccent
+        else -> tokens.owedAccent
+    }
+    val amountPrefix = when {
+        isSelfTransfer -> ""
+        isCredit -> "+"
+        else -> "-"
+    }
+    val typeLabel = when {
+        isSelfTransfer -> "Self Transfer"
+        isCredit -> "Credit"
+        else -> "Expense"
+    }
 
     ContraCard(
         modifier = Modifier
@@ -930,17 +975,17 @@ private fun StatementTransactionDetailCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = (if (isCredit) "+" else "-") + ContraPaiseEngine.formatInr(tx.amountPaise),
+                        text = amountPrefix + ContraPaiseEngine.formatInr(tx.amountPaise),
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"
                         ),
-                        color = if (isCredit) tokens.receivableAccent else tokens.owedAccent
+                        color = amountAccent
                     )
                     Text(
-                        text = if (isCredit) "Credit" else "Expense",
+                        text = typeLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isCredit) tokens.receivableAccent else tokens.owedAccent
+                        color = amountAccent
                     )
                 }
             }

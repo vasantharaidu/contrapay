@@ -74,6 +74,9 @@ data class StatementAnalysisSummary(
     val duplicateCount: Int
         get() = transactions.count { it.isDuplicateCandidate }
 
+    val selfTransferCount: Int
+        get() = transactions.count { it.entryType == EntryType.CONTRA_OFFSET }
+
     val selectedCount: Int
         get() = transactions.count { it.selected }
 
@@ -111,7 +114,13 @@ data class StatementAnalysisSummary(
 object StatementExpenseParser {
 
     private val UPI_REGEX = Regex("""\b([a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}(?:\.[a-zA-Z]{2,})?)\b""")
-    private val REF_REGEX = Regex("""(?i)(?:upi\s*(?:txn|ref|transaction)?\s*(?:id|no)?[:#\s-]*|utr[:#\s-]*|rrn[:#\s-]*|ref(?:erence)?\s*(?:no|id)?[:#\s-]*)([A-Z0-9]{8,24})""")
+    private val REF_REGEX = Regex("""(?i)(?:upi\s*(?:txn|ref(?:erence)?|transaction)?\s*(?:id|no|number)?[:#\s-]*|utr[:#\s-]*|rrn[:#\s-]*|ref(?:erence)?\s*(?:no|id|number)?[:#\s-]*)([A-Z0-9]{8,24})""")
+    private val GPAY_ROW_HEADER_REGEX = Regex(
+        """^\s*(\d{1,2}\s+[A-Za-z]{3,9},?\s*\d{4})\s+(Paid to|Sent to|Received from|Self transfer to|Self transfer from|Refund from)\s+(.+?)\s+(?:[+-]\s*)?(?:₹|Rs\.?|INR)\s*([0-9,]+(?:\.\d{1,2})?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val GPAY_TIME_REGEX = Regex("""\b(\d{1,2}:\d{2}(?::\d{2})?\s*[APap][Mm]|\d{1,2}:\d{2}(?::\d{2})?)\b""")
+    private val GPAY_BANK_LINE_REGEX = Regex("""^(?:Paid by|Paid to|Debited from|Credited to)\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val CURRENCY_AMOUNT_REGEX = Regex("""(?i)(?:₹|rs\.?|inr)\s*([0-9,]+(?:\.\d{1,2})?)""")
     private val TRAILING_NUMBER_REGEX = Regex("""([+-]?\(?\d[\d,]*(?:\.\d{1,2})?\)?)\s*(?:dr|cr)?$""", RegexOption.IGNORE_CASE)
     private val LEADING_DATE_REGEX = Regex("""^\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3,9}[-\s]\d{2,4}|\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?))?(?:\s+(.*))?$""")
@@ -506,6 +515,25 @@ object StatementExpenseParser {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
+        // Strategy 0: Official Google Pay statement PDF / text rows
+        // ("01 Nov, 2026 Paid to <Merchant> ₹37" + time + "UPI reference number: ..." + "Paid by <Bank>")
+        val gpayOfficialRows = parseGpayStatementLines(lines, sourceType)
+        if (gpayOfficialRows.isNotEmpty()) {
+            val resolvedSource = if (sourceType == StatementSource.SCREENSHOT_OCR) sourceType else StatementSource.GPAY_HISTORY
+            val selfCount = gpayOfficialRows.count { it.entryType == EntryType.CONTRA_OFFSET }
+            val hints = buildList {
+                if (selfCount > 0) {
+                    add("$selfCount self transfer(s) detected and excluded from expense/income totals to match your Google Pay statement.")
+                }
+            }
+            return StatementAnalysisSummary(
+                sourceLabel = sourceLabel,
+                sourceType = resolvedSource,
+                transactions = gpayOfficialRows.sortedByDescending { it.dateMillis },
+                parseHints = hints
+            )
+        }
+
         // Strategy A: Bank statement date-led rows (multi-line wrapped narration supported)
         val bankRows = parseDateAnchoredBankLines(lines, sourceType)
         // Strategy B: GPay transaction history blocks (Paid to / Received from + ₹ + date)
@@ -531,6 +559,102 @@ object StatementExpenseParser {
             sourceType = resolvedSource,
             transactions = bestRows.sortedByDescending { it.dateMillis }
         )
+    }
+
+    private fun parseGpayStatementLines(
+        lines: List<String>,
+        sourceType: StatementSource
+    ): List<ParsedStatementTransaction> {
+        val out = mutableListOf<ParsedStatementTransaction>()
+        var i = 0
+        while (i < lines.size) {
+            val headerMatch = GPAY_ROW_HEADER_REGEX.find(lines[i])
+            if (headerMatch == null) {
+                i++
+                continue
+            }
+
+            val dateStr = headerMatch.groupValues[1].trim()
+            val actionVerb = headerMatch.groupValues[2].trim()
+            val merchant = headerMatch.groupValues[3].trim()
+            val amountRaw = headerMatch.groupValues[4].trim()
+            val amountPaise = parseSignedAmount(amountRaw)?.paise ?: 0L
+            if (amountPaise <= 0L) {
+                i++
+                continue
+            }
+
+            val detailLines = mutableListOf<String>()
+            var j = i + 1
+            while (j < lines.size && detailLines.size < 6) {
+                val nextLine = lines[j]
+                val nextLower = nextLine.lowercase(Locale.US)
+                if (GPAY_ROW_HEADER_REGEX.containsMatchIn(nextLine) ||
+                    nextLower.startsWith("note:") ||
+                    nextLower.startsWith("page ") ||
+                    nextLower.startsWith("date & time") ||
+                    nextLower.startsWith("transaction statement") ||
+                    nextLower.startsWith("sent received")
+                ) {
+                    break
+                }
+                detailLines.add(nextLine)
+                j++
+            }
+
+            val timeStr = detailLines.firstNotNullOfOrNull { GPAY_TIME_REGEX.find(it)?.groupValues?.get(1) }
+            val dateMillis = if (timeStr != null) {
+                parseFlexibleDateMillis("$dateStr $timeStr") ?: parseFlexibleDateMillis(dateStr) ?: System.currentTimeMillis()
+            } else {
+                parseFlexibleDateMillis(dateStr) ?: System.currentTimeMillis()
+            }
+
+            val detailsJoined = detailLines.joinToString(" | ")
+            val refId = extractRefId(detailsJoined)
+            val bankName = detailLines.firstNotNullOfOrNull { dl ->
+                GPAY_BANK_LINE_REGEX.find(dl)?.groupValues?.get(1)?.trim()
+            }
+            val channel = if (!bankName.isNullOrBlank()) "GPay • $bankName" else "GPay"
+
+            val actionLower = actionVerb.lowercase(Locale.US)
+            val isSelfTransfer = actionLower.startsWith("self transfer")
+            val isCredit = actionLower.startsWith("received") || actionLower.startsWith("refund")
+            val entryType = when {
+                isSelfTransfer -> EntryType.CONTRA_OFFSET
+                isCredit -> EntryType.CREDIT_VARAVU
+                else -> EntryType.DEBIT_SELAVU
+            }
+
+            val rawNarration = buildList {
+                add("$actionVerb $merchant")
+                if (!bankName.isNullOrBlank()) {
+                    add(if (isCredit) "Paid to $bankName" else "Paid by $bankName")
+                }
+                if (timeStr != null) add(timeStr)
+            }.joinToString(" | ")
+
+            out.add(
+                buildParsedTransaction(
+                    index = out.size,
+                    rawNarration = rawNarration,
+                    explicitTitle = merchant.ifBlank { actionVerb },
+                    explicitRef = refId,
+                    amountPaise = amountPaise,
+                    entryType = entryType,
+                    dateMillis = dateMillis,
+                    source = if (sourceType == StatementSource.SCREENSHOT_OCR) sourceType else StatementSource.GPAY_HISTORY,
+                    explicitChannel = channel,
+                    explicitSelected = !isSelfTransfer,
+                    explicitCategory = if (isSelfTransfer) {
+                        LedgerCategory.CONTRA_IOU to "Self transfer (excluded from totals)"
+                    } else {
+                        null
+                    }
+                )
+            )
+            i = j
+        }
+        return out
     }
 
     private fun parseDateAnchoredBankLines(
@@ -652,6 +776,7 @@ object StatementExpenseParser {
             val line = lines[i]
             val lower = line.lowercase(Locale.US)
             val isPaidLine = lower.startsWith("paid to ") || lower.startsWith("sent to ") ||
+                lower.startsWith("self transfer to ") || lower.startsWith("self transfer from ") ||
                 lower.contains("paid ₹") || lower.contains("sent ₹") ||
                 lower.startsWith("received from ") || lower.contains("received ₹") ||
                 lower.startsWith("cashback") || lower.startsWith("refund from ")
@@ -667,6 +792,7 @@ object StatementExpenseParser {
             while (j < lines.size && block.size < 5) {
                 val nextLower = lines[j].lowercase(Locale.US)
                 if (nextLower.startsWith("paid to ") || nextLower.startsWith("sent to ") ||
+                    nextLower.startsWith("self transfer to ") || nextLower.startsWith("self transfer from ") ||
                     nextLower.startsWith("received from ") || nextLower.startsWith("refund from ")
                 ) {
                     break
@@ -680,10 +806,15 @@ object StatementExpenseParser {
                 ?: block.firstNotNullOfOrNull { parseSignedAmount(it)?.paise }
 
             if (amountPaise != null && amountPaise in 100L..1_000_000_000L) {
+                val isSelfTransfer = lower.startsWith("self transfer")
                 val isCredit = lower.startsWith("received") || lower.contains("received ₹") ||
                     lower.startsWith("cashback") || lower.startsWith("refund") ||
                     blockText.contains("+ ₹") || blockText.contains("+₹")
-                val entryType = if (isCredit) EntryType.CREDIT_VARAVU else EntryType.DEBIT_SELAVU
+                val entryType = when {
+                    isSelfTransfer -> EntryType.CONTRA_OFFSET
+                    isCredit -> EntryType.CREDIT_VARAVU
+                    else -> EntryType.DEBIT_SELAVU
+                }
                 val dateMatch = INLINE_DATE_REGEX.find(blockText)
                 val dateMillis = dateMatch?.groupValues?.get(1)?.let { parseFlexibleDateMillis(it) }
                     ?: System.currentTimeMillis()
@@ -700,7 +831,13 @@ object StatementExpenseParser {
                         amountPaise = amountPaise,
                         entryType = entryType,
                         dateMillis = dateMillis,
-                        source = if (sourceType == StatementSource.SCREENSHOT_OCR) sourceType else StatementSource.GPAY_HISTORY
+                        source = if (sourceType == StatementSource.SCREENSHOT_OCR) sourceType else StatementSource.GPAY_HISTORY,
+                        explicitSelected = !isSelfTransfer,
+                        explicitCategory = if (isSelfTransfer) {
+                            LedgerCategory.CONTRA_IOU to "Self transfer (excluded from totals)"
+                        } else {
+                            null
+                        }
                     )
                 )
                 i = j
@@ -759,17 +896,20 @@ object StatementExpenseParser {
         amountPaise: Long,
         entryType: EntryType,
         dateMillis: Long,
-        source: StatementSource
+        source: StatementSource,
+        explicitChannel: String? = null,
+        explicitSelected: Boolean = true,
+        explicitCategory: Pair<LedgerCategory, String>? = null
     ): ParsedStatementTransaction {
         val upiId = UPI_REGEX.find(rawNarration)?.groupValues?.get(1)
         val refId = explicitRef ?: extractRefId(rawNarration)
-        val channel = detectPaymentChannel(rawNarration, source)
+        val channel = explicitChannel ?: detectPaymentChannel(rawNarration, source)
         val cleanTitle = (explicitTitle?.takeIf { it.isNotBlank() } ?: cleanNarrationToMerchant(rawNarration))
             .trim()
             .ifBlank { if (entryType == EntryType.CREDIT_VARAVU) "Credit / Deposit" else "Bank / UPI Expense" }
             .take(100)
 
-        val (category, reason) = inferDetailedCategory(
+        val (category, reason) = explicitCategory ?: inferDetailedCategory(
             title = cleanTitle,
             narration = rawNarration,
             upiId = upiId,
@@ -800,7 +940,8 @@ object StatementExpenseParser {
             payeeUpiId = upiId,
             referenceId = refId,
             paymentChannel = channel,
-            source = source
+            source = source,
+            selected = explicitSelected
         )
     }
 
@@ -824,48 +965,77 @@ object StatementExpenseParser {
             }
         }
 
+        val diningKeywords = listOf(
+            "zomato", "swiggy", "eatsure", "dominos", "pizza", "burger", "kfc", "mcdonald",
+            "starbucks", "cafe", "coffee", "tea stall", "tea shop", "tea", "bakery", "biryani",
+            "restaurant", "hotel", "mess", "canteen", "kitchen", "bhavan", "saravana", "sweets",
+            "dining", "dine in", "tiffin", "tiffen", "cool bar", "juice", "hotpuffs", "hot puff",
+            "puffs", "treat spot", "snacks", "bilal"
+        )
+        val groceryKeywords = listOf(
+            "dmart", "bigbasket", "blinkit", "zepto", "instamart", "jiomart", "milk", "aavin",
+            "heritage", "vegetable", "fruit", "kirana", "grocery", "groceries", "supermarket",
+            "super store", "provisions", "more retail", "reliance smart", "reliance retail",
+            "spencer", "broilers", "chicken", "mutton", "egg store", "eggs", "flower shop",
+            "stores", "traders"
+        )
+        val fuelKeywords = listOf(
+            "petrol", "diesel", "fuel", "hpcl", "bpcl", "iocl", "indianoil", "indian oil",
+            "bharat petroleum", "shell", "nayara", "cng", "fastag", "toll", "uber", "ola",
+            "rapido", "irctc", "metro", "redbus", "indigo", "makemytrip", "service station",
+            "puncture"
+        )
+        val telecomKeywords = listOf(
+            "airtel", "jio", "vodafone", "vi ", "bsnl", "act fibernet", "actcorp", "hathway",
+            "broadband", "fiber", "wifi", "recharge", "dth", "tata play", "sun direct",
+            "netflix", "spotify", "youtube", "hotstar", "prime video"
+        )
+        val utilityKeywords = listOf(
+            "tangedco", "tnpdcl", "bescom", "mseb", "mahadiscom", "bwssb", "adani electricity",
+            "tata power", "electricity", "eb bill", "power bill", "indane", "bharatgas", "hp gas",
+            "cylinder", "water bill", "maintenance", "rent", "house rent", "pg rent", "apollo",
+            "pharmeasy", "1mg", "netmeds", "hospital", "pharmacy", "medical", "clinic",
+            "news mart", "newspaper"
+        )
+        val emiKeywords = listOf(
+            "emi", "loan", "bajaj", "bajajfinserv", "cred", "credit card", "card bill", "nach",
+            "ach/", "ecs/", "sip", "mutual fund", "lic", "insurance", "prudential", "installment",
+            "jar gold", "hdfc card", "sbi card", "icici card", "axis card"
+        )
+        val shoppingKeywords = listOf(
+            "amazon", "flipkart", "myntra", "ajio", "meesho", "nykaa", "tatacliq", "croma",
+            "decathlon", "bookmyshow", "pvr", "inox", "cinema", "movie", "textiles", "appliances",
+            "apple", "google play", "steam", "shopping", "ecom"
+        )
+
         val ruleMatch: Pair<LedgerCategory, String>? = when {
-            listOf("zomato", "swiggy", "eatsure", "dominos", "pizza", "burger", "kfc", "mcdonald", "starbucks", "cafe", "coffee", "tea", "bakery", "biryani", "restaurant", "hotel", "mess", "canteen", "kitchen", "bhavan", "saravana", "sweets", "dining")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("zomato", "swiggy", "eatsure", "dominos", "pizza", "burger", "kfc", "mcdonald", "starbucks", "cafe", "coffee", "tea", "bakery", "biryani", "restaurant", "hotel", "mess", "canteen", "kitchen", "bhavan", "saravana", "sweets", "dining")
-                    .first { combined.contains(it) }
+            diningKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = diningKeywords.first { combined.contains(it) }
                 LedgerCategory.DINING to "Food & Dining ($kw)"
             }
-            listOf("dmart", "bigbasket", "blinkit", "zepto", "instamart", "jiomart", "milk", "aavin", "heritage", "vegetable", "fruit", "kirana", "grocery", "groceries", "supermarket", "provisions", "more retail", "reliance smart", "spencer")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("dmart", "bigbasket", "blinkit", "zepto", "instamart", "jiomart", "milk", "aavin", "heritage", "vegetable", "fruit", "kirana", "grocery", "groceries", "supermarket", "provisions", "more retail", "reliance smart", "spencer")
-                    .first { combined.contains(it) }
+            groceryKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = groceryKeywords.first { combined.contains(it) }
                 LedgerCategory.GROCERIES to "Groceries ($kw)"
             }
-            listOf("petrol", "diesel", "fuel", "hpcl", "bpcl", "iocl", "indianoil", "indian oil", "bharat petroleum", "shell", "nayara", "cng", "fastag", "toll", "uber", "ola", "rapido", "irctc", "metro", "redbus", "indigo", "makemytrip")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("petrol", "diesel", "fuel", "hpcl", "bpcl", "iocl", "indianoil", "indian oil", "bharat petroleum", "shell", "nayara", "cng", "fastag", "toll", "uber", "ola", "rapido", "irctc", "metro", "redbus", "indigo", "makemytrip")
-                    .first { combined.contains(it) }
+            fuelKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = fuelKeywords.first { combined.contains(it) }
                 LedgerCategory.FUEL to "Fuel & Commute ($kw)"
             }
-            listOf("airtel", "jio", "vodafone", "vi ", "bsnl", "act fibernet", "actcorp", "hathway", "broadband", "fiber", "wifi", "recharge", "dth", "tata play", "sun direct", "netflix", "spotify", "youtube", "hotstar", "prime video")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("airtel", "jio", "vodafone", "vi ", "bsnl", "act fibernet", "actcorp", "hathway", "broadband", "fiber", "wifi", "recharge", "dth", "tata play", "sun direct", "netflix", "spotify", "youtube", "hotstar", "prime video")
-                    .first { combined.contains(it) }
+            telecomKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = telecomKeywords.first { combined.contains(it) }
                 LedgerCategory.BROADBAND_MOBILE to "Telecom / Subscriptions ($kw)"
             }
-            listOf("tangedco", "bescom", "mseb", "mahadiscom", "bwssb", "adani electricity", "tata power", "electricity", "eb bill", "power bill", "indane", "bharatgas", "hp gas", "cylinder", "water bill", "maintenance", "rent", "house rent", "pg rent", "apollo", "pharmeasy", "1mg", "netmeds", "hospital", "pharmacy", "medical")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("tangedco", "bescom", "mseb", "mahadiscom", "bwssb", "adani electricity", "tata power", "electricity", "eb bill", "power bill", "indane", "bharatgas", "hp gas", "cylinder", "water bill", "maintenance", "rent", "house rent", "pg rent", "apollo", "pharmeasy", "1mg", "netmeds", "hospital", "pharmacy", "medical")
-                    .first { combined.contains(it) }
+            utilityKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = utilityKeywords.first { combined.contains(it) }
                 LedgerCategory.UTILITIES to "Utilities & Bills ($kw)"
             }
-            listOf("emi", "loan", "bajaj", "bajajfinserv", "cred", "credit card", "card bill", "nach", "ach/", "ecs/", "sip", "mutual fund", "lic", "insurance", "installment", "hdfc card", "sbi card", "icici card", "axis card")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("emi", "loan", "bajaj", "bajajfinserv", "cred", "credit card", "card bill", "nach", "ach/", "ecs/", "sip", "mutual fund", "lic", "insurance", "installment", "hdfc card", "sbi card", "icici card", "axis card")
-                    .first { combined.contains(it) }
-                LedgerCategory.EMIS to "EMIs / Card / Auto-Debit ($kw)"
+            emiKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = emiKeywords.first { combined.contains(it) }
+                LedgerCategory.EMIS to "EMIs / Insurance / Auto-Debit ($kw)"
             }
-            listOf("amazon", "flipkart", "myntra", "ajio", "meesho", "nykaa", "tatacliq", "croma", "decathlon", "bookmyshow", "apple", "google play", "steam", "shopping", "ecom")
-                .firstOrNull { combined.contains(it) } != null -> {
-                val kw = listOf("amazon", "flipkart", "myntra", "ajio", "meesho", "nykaa", "tatacliq", "croma", "decathlon", "bookmyshow", "apple", "google play", "steam", "shopping", "ecom")
-                    .first { combined.contains(it) }
-                LedgerCategory.ONLINE_SHOPPING to "Online Shopping ($kw)"
+            shoppingKeywords.firstOrNull { combined.contains(it) } != null -> {
+                val kw = shoppingKeywords.first { combined.contains(it) }
+                LedgerCategory.ONLINE_SHOPPING to "Shopping & Entertainment ($kw)"
             }
             else -> null
         }

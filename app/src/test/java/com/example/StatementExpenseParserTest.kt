@@ -258,6 +258,115 @@ class StatementExpenseParserTest {
         assertEquals(98_000L, decBreakdown.first { it.category == LedgerCategory.GROCERIES }.totalPaise)
     }
 
+    @Test
+    fun parsesGpayOfficialToUnicodeCmapPdfWithSelfTransferAndCategories() {
+        val sampleLines = listOf(
+            "01 Nov, 2026 Paid to Tamil Nadu Power (TNPDCL) ₹729",
+            "07:56 AM UPI reference number: 667175021938",
+            "Paid by Axis Bank 2403",
+            "01 Nov, 2026 Received from Google Pay rewards ₹1",
+            "07:59 AM UPI reference number: 277112613056",
+            "Paid to Axis Bank 2403",
+            "01 Nov, 2026 Self transfer to Axis Bank 2403 ₹15,000",
+            "09:24 AM UPI reference number: 132169012727",
+            "Paid by Bank of Baroda 9072",
+            "02 Nov, 2026 Paid to REVATHI STORES 1 ₹245.50",
+            "06:12 PM UPI reference number: 667299881122",
+            "Paid by Axis Bank 2403"
+        )
+        val cmapPdf = buildMinimalCmapPdf(sampleLines)
+        val extracted = StatementPdfAndFileReader.extractTextFromPdfBytes(cmapPdf)
+        assertTrue(extracted is PdfTextExtractionResult.ExtractedText)
+
+        val summary = StatementExpenseParser.parseRawBytes(cmapPdf, "Gpay test.pdf")
+        assertEquals(StatementSource.GPAY_HISTORY, summary.sourceType)
+        assertEquals(4, summary.transactions.size)
+        assertEquals(2, summary.debitCount)
+        assertEquals(1, summary.creditCount)
+        assertEquals(1, summary.selfTransferCount)
+        assertEquals(72_900L + 24_550L, summary.totalExpensePaise)
+        assertEquals(100L, summary.totalIncomePaise)
+
+        val tnpdcl = summary.transactions.first { it.title.contains("TNPDCL") }
+        assertEquals(LedgerCategory.UTILITIES, tnpdcl.category)
+        assertEquals("667175021938", tnpdcl.referenceId)
+        assertTrue(tnpdcl.paymentChannel.orEmpty().contains("Axis Bank 2403"))
+
+        val revathi = summary.transactions.first { it.title.contains("REVATHI STORES 1") }
+        assertEquals(LedgerCategory.GROCERIES, revathi.category)
+        assertEquals(24_550L, revathi.amountPaise)
+
+        val selfTransfer = summary.transactions.first { it.entryType == EntryType.CONTRA_OFFSET }
+        assertFalse(selfTransfer.selected)
+        assertEquals(LedgerCategory.CONTRA_IOU, selfTransfer.category)
+    }
+
+    @Test
+    fun verifiesRealUploadedGpayPdfWhenPresent() {
+        val candidates = listOf(
+            java.io.File("public/assets/aistudio/gpay_statement_20261101_20261130__1__dc5594f2.pdf"),
+            java.io.File("../public/assets/aistudio/gpay_statement_20261101_20261130__1__dc5594f2.pdf")
+        )
+        val realPdf = candidates.firstOrNull { it.exists() } ?: return
+        val bytes = realPdf.readBytes()
+
+        val extracted = StatementPdfAndFileReader.extractTextFromPdfBytes(bytes)
+        assertTrue("Expected ExtractedText, got $extracted", extracted is PdfTextExtractionResult.ExtractedText)
+
+        val summary = StatementExpenseParser.parseRawBytes(bytes, realPdf.name)
+        assertEquals(StatementSource.GPAY_HISTORY, summary.sourceType)
+        assertEquals(265, summary.transactions.size)
+        assertEquals(10_759_122L, summary.totalExpensePaise)
+        assertEquals(34_300L, summary.totalIncomePaise)
+        assertEquals(2, summary.selfTransferCount)
+        assertEquals(listOf("2026-11"), summary.availableMonths.map { it.first })
+        assertTrue(summary.transactions.any { it.category == LedgerCategory.UTILITIES && it.title.contains("TNPDCL", ignoreCase = true) })
+        assertTrue(summary.transactions.any { it.category == LedgerCategory.BROADBAND_MOBILE && it.title.contains("Airtel", ignoreCase = true) })
+        assertTrue(summary.transactions.any { it.category == LedgerCategory.EMIS && it.title.contains("Prudential", ignoreCase = true) })
+        assertTrue(summary.transactions.any { it.category == LedgerCategory.GROCERIES && it.title.contains("Zepto", ignoreCase = true) })
+        assertTrue(summary.transactions.all { it.entryType != EntryType.CONTRA_OFFSET || !it.selected })
+    }
+
+    private fun buildMinimalCmapPdf(lines: List<String>): ByteArray {
+        val uniqueChars = lines.joinToString("").toCharArray().distinct()
+        val charToGid = uniqueChars.withIndex().associate { (idx, ch) -> ch to (idx + 1) }
+
+        val cmapText = buildString {
+            append("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
+            append("${charToGid.size} beginbfchar\n")
+            for ((ch, gid) in charToGid) {
+                append(String.format("<%04X> <%04X>\n", gid, ch.code))
+            }
+            append("endbfchar\nendcmap\n")
+        }
+        val cmapCompressed = compressZlib(cmapText.toByteArray(Charsets.ISO_8859_1))
+
+        val contentText = buildString {
+            var y = 780
+            for (line in lines) {
+                val hex = line.toCharArray().joinToString("") { String.format("%04X", charToGid.getValue(it)) }
+                append("q 1 0 0 1 0 0 cm BT /F5 11 Tf 40 $y Td [<$hex>]TJ ET Q\n")
+                y -= 16
+            }
+        }
+        val contentCompressed = compressZlib(contentText.toByteArray(Charsets.ISO_8859_1))
+
+        val out = ByteArrayOutputStream()
+        fun writeStr(s: String) = out.write(s.toByteArray(Charsets.ISO_8859_1))
+        writeStr("%PDF-1.4\n")
+        writeStr("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        writeStr("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n")
+        writeStr("3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F5 5 0 R >> >> /Contents 4 0 R >> endobj\n")
+        writeStr("4 0 obj << /Length ${contentCompressed.size} /Filter /FlateDecode >>\nstream\n")
+        out.write(contentCompressed)
+        writeStr("\nendstream\nendobj\n")
+        writeStr("5 0 obj << /Type /Font /Subtype /Type0 /Name /F5 /ToUnicode 6 0 R /DescendantFonts [ << /Type /Font >> ] >> endobj\n")
+        writeStr("6 0 obj << /Length ${cmapCompressed.size} /Filter /FlateDecode >>\nstream\n")
+        out.write(cmapCompressed)
+        writeStr("\nendstream\nendobj\n%%EOF")
+        return out.toByteArray()
+    }
+
     private fun compressZlib(input: ByteArray): ByteArray {
         val deflater = Deflater()
         deflater.setInput(input)
