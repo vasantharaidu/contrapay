@@ -913,7 +913,7 @@ private fun AuthenticatedContraPayShell(
             onAutoStarted = { launched -> autoFlowLaunched = launched }
         ) { playResult ->
             if (playResult is PlayInAppUpdateState.ReadyToUpdate) {
-                scope.launch { updateStore.recordCheckTimestamp() }
+                scope.launch { runCatching { updateStore.recordCheckTimestamp() } }
                 if (isAutoLaunch) {
                     if (!autoFlowLaunched &&
                         playResult.availableVersionCode.toString() != updatePrefs.dismissedVersionTag
@@ -925,7 +925,7 @@ private fun AuthenticatedContraPayShell(
                     showAutoUpdateDialog = true
                 }
             } else if (playResult is PlayInAppUpdateState.UpToDateOnPlay) {
-                scope.launch { updateStore.recordCheckTimestamp() }
+                scope.launch { runCatching { updateStore.recordCheckTimestamp() } }
             }
         }
 
@@ -935,7 +935,7 @@ private fun AuthenticatedContraPayShell(
             val result = AppUpdateManager.checkForUpdates()
             updateCheckState = result
             if (result !is UpdateCheckState.Error) {
-                updateStore.recordCheckTimestamp()
+                runCatching { updateStore.recordCheckTimestamp() }
             }
             val currentPlayState = playUpdateController.state.value
             val hasPlayFlow = currentPlayState is PlayInAppUpdateState.ReadyToUpdate ||
@@ -1129,7 +1129,7 @@ private fun AuthenticatedContraPayShell(
                         val launched = playUpdateController.startInAppUpdate(playUpdateLauncher, chosenMode)
                         if (!launched) {
                             val latestRelease = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestRelease
-                            if (latestRelease != null && !latestRelease.isActionsBuild) {
+                            if (latestRelease != null && (!latestRelease.isActionsBuild || latestRelease.buildNumber != null)) {
                                 gitHubApkInstaller.startDownloadAndInstall(
                                     release = latestRelease,
                                     cachedUpdateState = updateCheckState,

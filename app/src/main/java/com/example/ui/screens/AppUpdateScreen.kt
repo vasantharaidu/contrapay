@@ -76,6 +76,7 @@ import com.example.ui.components.SemanticStatusPill
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 /**
  * Clean regular-user App Update screen.
@@ -105,7 +106,11 @@ fun AppUpdateSubScreen(
     val timeFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US) }
     val currentVersion = BuildConfig.VERSION_NAME
 
-    var shareDownloadInfo by remember(updateState) {
+    val isGitHubDownloading = gitHubInstallState is GitHubApkInstallState.Resolving ||
+        gitHubInstallState is GitHubApkInstallState.Downloading
+    val isChecking = updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking
+
+    var shareDownloadInfo by remember {
         mutableStateOf(
             AppUpdateManager.resolveShareDownloadFromState(updateState)
                 ?: AppUpdateManager.ShareDownloadInfo(
@@ -116,16 +121,38 @@ fun AppUpdateSubScreen(
         )
     }
 
-    LaunchedEffect(updateState) {
-        if (updateState is UpdateCheckState.Idle && playUpdateState is PlayInAppUpdateState.Idle) {
+    LaunchedEffect(Unit) {
+        if (updateState is UpdateCheckState.Idle &&
+            playUpdateState is PlayInAppUpdateState.Idle &&
+            !isGitHubDownloading
+        ) {
             onCheckNow()
         }
-        shareDownloadInfo = AppUpdateManager.fetchLatestShareDownloadInfo(updateState)
     }
 
-    val isGitHubDownloading = gitHubInstallState is GitHubApkInstallState.Resolving ||
-        gitHubInstallState is GitHubApkInstallState.Downloading
-    val isChecking = updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking
+    val shareFetchKey = when (updateState) {
+        is UpdateCheckState.UpdateAvailable -> "avail:${updateState.latestRelease.normalizedVersion}:${updateState.latestRelease.buildNumber ?: 0}"
+        is UpdateCheckState.UpToDate -> "uptodate:${updateState.latestVersion}"
+        is UpdateCheckState.Error -> "error"
+        UpdateCheckState.Checking -> "checking"
+        UpdateCheckState.Idle -> "idle"
+    }
+
+    LaunchedEffect(shareFetchKey) {
+        if (updateState is UpdateCheckState.Checking) return@LaunchedEffect
+        val resolvedFromState = AppUpdateManager.resolveShareDownloadFromState(updateState)
+        if (resolvedFromState != null) {
+            shareDownloadInfo = resolvedFromState
+            if (resolvedFromState.isDirectApkFile) return@LaunchedEffect
+        }
+        try {
+            shareDownloadInfo = AppUpdateManager.fetchLatestShareDownloadInfo(updateState)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Keep existing safe fallback link without disrupting the App Update screen.
+        }
+    }
     val lastCheckedLabel = remember(updatePrefs.lastCheckedMillis, updateState) {
         val ts = when (updateState) {
             is UpdateCheckState.UpToDate -> updateState.checkedAtMillis
@@ -176,14 +203,7 @@ fun AppUpdateSubScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AnimatedContraPayLogo(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(145.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .testTag("app_update_animated_logo"),
-                            contentDescriptionText = "ContraPay animated logo"
-                        )
+                        AppUpdateLogoBanner()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -587,8 +607,13 @@ fun AppUpdateSubScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    copyToClipboard(context, "ContraPay Download Link", shareDownloadInfo.downloadUrl)
-                                    onShowMessage("Copied app download link")
+                                    runCatching {
+                                        copyToClipboard(context, "ContraPay Download Link", shareDownloadInfo.downloadUrl)
+                                    }.onSuccess {
+                                        onShowMessage("Copied app download link")
+                                    }.onFailure {
+                                        onShowMessage("Could not copy download link")
+                                    }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -620,6 +645,19 @@ fun AppUpdateSubScreen(
             }
         }
     }
+}
+
+@Composable
+private fun AppUpdateLogoBanner() {
+    AnimatedContraPayLogo(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(145.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .testTag("app_update_animated_logo"),
+        maxDecodeWidthPx = 320,
+        contentDescriptionText = "ContraPay animated logo"
+    )
 }
 
 @Composable

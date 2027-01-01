@@ -385,64 +385,74 @@ object AppUpdateManager {
     suspend fun fetchLatestShareDownloadInfo(
         cachedState: UpdateCheckState? = null
     ): ShareDownloadInfo = withContext(Dispatchers.IO) {
-        resolveShareDownloadFromState(cachedState)?.let { cached ->
-            if (cached.isDirectApkFile) return@withContext cached
-        }
-
-        val releases = runCatching { fetchGitHubReleases() }.getOrNull().orEmpty()
-        val releaseWithApk = releases
-            .sortedWith { a, b -> compareVersions(b.versionName, a.versionName) }
-            .firstOrNull { !it.apkDownloadUrl.isNullOrBlank() && isVerifiedContraPayUrl(it.apkDownloadUrl) }
-        if (releaseWithApk != null) {
-            return@withContext ShareDownloadInfo(
-                downloadUrl = releaseWithApk.apkDownloadUrl!!.trim(),
-                versionLabel = releaseWithApk.displayVersionLabel,
-                isDirectApkFile = true
-            )
-        }
-
-        val latestCandidate = (cachedState as? UpdateCheckState.UpdateAvailable)?.latestRelease
-        if (latestCandidate != null) {
-            val inferredTag = if (latestCandidate.isActionsBuild && latestCandidate.buildNumber != null) {
-                val basePrefix = normalizeVersion(currentInstalledVersion()).split(".").take(2).joinToString(".").ifBlank { "1.8" }
-                "v$basePrefix.${latestCandidate.buildNumber}"
-            } else {
-                "v${latestCandidate.normalizedVersion}"
+        try {
+            resolveShareDownloadFromState(cachedState)?.let { cached ->
+                if (cached.isDirectApkFile) return@withContext cached
             }
-            val expectedApkUrl = "$REPO_BASE_URL/releases/download/$inferredTag/ContraPay-$inferredTag.apk"
-            if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
+
+            val releases = runCatching { fetchGitHubReleases() }.getOrNull().orEmpty()
+            val releaseWithApk = releases
+                .sortedWith { a, b -> compareVersions(b.versionName, a.versionName) }
+                .firstOrNull { !it.apkDownloadUrl.isNullOrBlank() && isVerifiedContraPayUrl(it.apkDownloadUrl) }
+            if (releaseWithApk != null) {
                 return@withContext ShareDownloadInfo(
-                    downloadUrl = expectedApkUrl,
-                    versionLabel = latestCandidate.displayVersionLabel,
+                    downloadUrl = releaseWithApk.apkDownloadUrl!!.trim(),
+                    versionLabel = releaseWithApk.displayVersionLabel,
                     isDirectApkFile = true
                 )
             }
-        }
 
-        val latestRedirect = runCatching { fetchLatestReleaseViaRedirect() }.getOrNull()
-        if (latestRedirect != null) {
-            val tag = "v${latestRedirect.normalizedVersion}"
-            val expectedApkUrl = "$REPO_BASE_URL/releases/download/$tag/ContraPay-$tag.apk"
-            if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
+            val latestCandidate = (cachedState as? UpdateCheckState.UpdateAvailable)?.latestRelease
+            if (latestCandidate != null) {
+                val inferredTag = if (latestCandidate.isActionsBuild && latestCandidate.buildNumber != null) {
+                    val basePrefix = normalizeVersion(currentInstalledVersion()).split(".").take(2).joinToString(".").ifBlank { "1.8" }
+                    "v$basePrefix.${latestCandidate.buildNumber}"
+                } else {
+                    "v${latestCandidate.normalizedVersion}"
+                }
+                val expectedApkUrl = "$REPO_BASE_URL/releases/download/$inferredTag/ContraPay-$inferredTag.apk"
+                if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
+                    return@withContext ShareDownloadInfo(
+                        downloadUrl = expectedApkUrl,
+                        versionLabel = latestCandidate.displayVersionLabel,
+                        isDirectApkFile = true
+                    )
+                }
+            }
+
+            val latestRedirect = runCatching { fetchLatestReleaseViaRedirect() }.getOrNull()
+            if (latestRedirect != null) {
+                val tag = "v${latestRedirect.normalizedVersion}"
+                val expectedApkUrl = "$REPO_BASE_URL/releases/download/$tag/ContraPay-$tag.apk"
+                if (isVerifiedContraPayUrl(expectedApkUrl) && isUrlReachable(expectedApkUrl)) {
+                    return@withContext ShareDownloadInfo(
+                        downloadUrl = expectedApkUrl,
+                        versionLabel = latestRedirect.displayVersionLabel,
+                        isDirectApkFile = true
+                    )
+                }
+                val safeReleaseUrl = latestRedirect.releaseUrl?.takeIf { isVerifiedContraPayUrl(it) } ?: LATEST_RELEASE_PAGE_URL
                 return@withContext ShareDownloadInfo(
-                    downloadUrl = expectedApkUrl,
+                    downloadUrl = safeReleaseUrl,
                     versionLabel = latestRedirect.displayVersionLabel,
-                    isDirectApkFile = true
+                    isDirectApkFile = false
                 )
             }
-            val safeReleaseUrl = latestRedirect.releaseUrl?.takeIf { isVerifiedContraPayUrl(it) } ?: LATEST_RELEASE_PAGE_URL
-            return@withContext ShareDownloadInfo(
-                downloadUrl = safeReleaseUrl,
-                versionLabel = latestRedirect.displayVersionLabel,
+
+            resolveShareDownloadFromState(cachedState) ?: ShareDownloadInfo(
+                downloadUrl = LATEST_RELEASE_PAGE_URL,
+                versionLabel = "v${normalizeVersion(currentInstalledVersion())}",
+                isDirectApkFile = false
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            resolveShareDownloadFromState(cachedState) ?: ShareDownloadInfo(
+                downloadUrl = LATEST_RELEASE_PAGE_URL,
+                versionLabel = "v${normalizeVersion(currentInstalledVersion())}",
                 isDirectApkFile = false
             )
         }
-
-        resolveShareDownloadFromState(cachedState) ?: ShareDownloadInfo(
-            downloadUrl = LATEST_RELEASE_PAGE_URL,
-            versionLabel = "v${normalizeVersion(currentInstalledVersion())}",
-            isDirectApkFile = false
-        )
     }
 
     internal fun isUrlReachable(urlString: String): Boolean {

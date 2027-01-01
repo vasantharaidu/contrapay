@@ -144,8 +144,9 @@ class PlayInAppUpdateController(private val appContext: Context) {
         onComplete: ((PlayInAppUpdateState) -> Unit)? = null
     ) {
         _state.value = PlayInAppUpdateState.Checking
-        playManager.appUpdateInfo
-            .addOnSuccessListener { info ->
+        runCatching {
+            playManager.appUpdateInfo
+                .addOnSuccessListener { info ->
                 cachedUpdateInfo = info
                 when {
                     info.installStatus() == InstallStatus.DOWNLOADED -> {
@@ -224,6 +225,13 @@ class PlayInAppUpdateController(private val appContext: Context) {
                 _state.value = next
                 onComplete?.invoke(next)
             }
+        }.onFailure {
+            val next = PlayInAppUpdateState.NotManagedByPlay(
+                "Direct inside-app updates are managed by Google Play once installed from the Play Store."
+            )
+            _state.value = next
+            onComplete?.invoke(next)
+        }
     }
 
     /**
@@ -231,12 +239,14 @@ class PlayInAppUpdateController(private val appContext: Context) {
      * completed Flexible downloads prompt the user to finish installing.
      */
     fun resumePendingUpdateIfNeeded(launcher: ActivityResultLauncher<IntentSenderRequest>) {
-        playManager.appUpdateInfo.addOnSuccessListener { info ->
-            cachedUpdateInfo = info
-            if (info.installStatus() == InstallStatus.DOWNLOADED) {
-                _state.value = PlayInAppUpdateState.DownloadedReadyToInstall
-            } else if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
-                launchFlow(info, AppUpdateType.IMMEDIATE, launcher)
+        runCatching {
+            playManager.appUpdateInfo.addOnSuccessListener { info ->
+                cachedUpdateInfo = info
+                if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                    _state.value = PlayInAppUpdateState.DownloadedReadyToInstall
+                } else if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+                    launchFlow(info, AppUpdateType.IMMEDIATE, launcher)
+                }
             }
         }
     }

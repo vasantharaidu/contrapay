@@ -80,7 +80,9 @@ class GitHubApkInstaller(private val appContext: Context) {
 
     fun canRequestPackageInstalls(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            appContext.packageManager.canRequestPackageInstalls()
+            runCatching {
+                appContext.packageManager.canRequestPackageInstalls()
+            }.getOrDefault(false)
         } else {
             true
         }
@@ -417,6 +419,7 @@ class GitHubApkInstaller(private val appContext: Context) {
             onProgress(0L, totalBytes)
 
             connection.inputStream.use { input ->
+                partFile.parentFile?.mkdirs()
                 FileOutputStream(partFile).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                     while (true) {
@@ -532,7 +535,7 @@ class GitHubApkInstaller(private val appContext: Context) {
         private const val UPDATES_DIR_NAME = "updates"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val MAX_REDIRECTS = 5
-        private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+        private const val PROGRESS_EMIT_INTERVAL_MS = 250L
         private const val MIN_VALID_APK_BYTES = 100_000L
 
         internal fun isTrustedGitHubHost(host: String?): Boolean {
