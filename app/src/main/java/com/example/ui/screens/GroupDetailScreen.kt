@@ -74,6 +74,7 @@ import com.example.domain.GroupSettlementTransfer
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.SemanticStatusPill
+import com.example.ui.components.UpiPaymentGuideCard
 import com.example.ui.components.categoryIcon
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.ui.theme.LocalContraThemeConfig
@@ -422,6 +423,15 @@ fun GroupDetailScreen(
                         text = "Contra Net-Off Settlement Plan",
                         style = MaterialTheme.typography.titleMedium
                     )
+                }
+                if (summary.simplifiedTransfers.any { !it.toUpiId.isNullOrBlank() }) {
+                    item(key = "group_upi_guide") {
+                        UpiPaymentGuideCard(
+                            isMerchantQr = false,
+                            initiallyExpanded = false,
+                            testTag = "group_upi_guide_card"
+                        )
+                    }
                 }
                 items(
                     summary.simplifiedTransfers,

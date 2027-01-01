@@ -84,6 +84,7 @@ import com.example.domain.ParsedRecurringBillRow
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.SemanticStatusPill
+import com.example.ui.components.UpiPaymentGuideCard
 import com.example.ui.components.categoryIcon
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.viewmodel.CategoryBudgetProgress
@@ -841,6 +842,15 @@ fun BillsBudgetsScreen(
                 }
             }
         } else {
+            if (filteredBills.any { !it.payeeUpiId.isNullOrBlank() }) {
+                item(key = "bills_upi_guide") {
+                    UpiPaymentGuideCard(
+                        isMerchantQr = false,
+                        initiallyExpanded = false,
+                        testTag = "bills_upi_guide_card"
+                    )
+                }
+            }
             items(filteredBills, key = { it.id }) { bill ->
                 val billMonthKey = bill.effectiveMonthKey(data.currentMonthKey)
                 val isDaily = bill.frequencyEnum == BillFrequency.DAILY

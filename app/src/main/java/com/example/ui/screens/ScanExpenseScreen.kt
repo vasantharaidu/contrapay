@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +112,7 @@ import com.example.domain.ScannedExpenseDraft
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.SemanticStatusPill
+import com.example.ui.components.UpiPaymentGuideCard
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -878,124 +880,211 @@ fun ScanExpenseScreen(
                                         )
                                     }
                                 }
-                            } else if (isMerchantQr) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Merchant QR detected. If GPay or PhonePe blocks this launch, tap Copy ID & Open App to pay inside the app.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
+                            }
+                            UpiPaymentGuideCard(
+                                isMerchantQr = isMerchantQr,
+                                initiallyExpanded = isMerchantQr && upiPaymentError == null,
+                                testTag = "scan_upi_guide_card"
+                            )
+
+                            val triggerDirectUpiLink: (Uri) -> Unit = { uri ->
+                                when {
+                                    installedUpiApps.isEmpty() -> {
+                                        val msg = "No UPI app detected on this device. Tap Copy UPI ID to pay manually or record expense."
+                                        upiPaymentError = msg
+                                        onShowMessage(msg)
+                                    }
+                                    installedUpiApps.size == 1 -> {
+                                        // Avoid pinning setPackage when only one app exists; GPay rejects some package-locked third-party intents.
+                                        launchUpiUriWithPackage(uri, finalDraft, null)
+                                    }
+                                    else -> {
+                                        pendingUpiLaunchUri = uri
+                                        pendingUpiDraft = finalDraft
+                                        showUpiAppPicker = true
+                                    }
                                 }
                             }
 
-                            Button(
-                                onClick = {
-                                    val amt = resolvedPaise
-                                    if (amt == null || amt <= 0L) {
-                                        onShowMessage("Enter an amount to pay via UPI")
-                                    } else {
-                                        ContraPaiseEngine.buildUpiPaymentUriFromScannedQr(
-                                            rawUpiUri = draft.rawUpiUri,
-                                            payeeUpiId = draft.payeeUpiId,
-                                            payeeName = draft.title,
-                                            amountPaise = amt,
-                                            transactionNote = draft.note ?: "Expense payment"
-                                        ).onSuccess { uri ->
-                                            when {
-                                                installedUpiApps.isEmpty() -> {
-                                                    val msg = "No UPI app detected on this device. Tap Copy ID & Open App or record manually."
+                            val copyAndOpenLabel = installedUpiApps.firstOrNull()?.let { "Copy ID & Open ${it.label}" }
+                                ?: "Copy UPI ID to Pay"
+
+                            if (isMerchantQr) {
+                                Button(
+                                    onClick = {
+                                        copyUpiAndOpenApp(
+                                            context = context,
+                                            upiId = draft.payeeUpiId,
+                                            preferredPackage = installedUpiApps.firstOrNull()?.packageName,
+                                            onShowMessage = onShowMessage
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("scan_copy_and_open_upi_button")
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(copyAndOpenLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+
+                                if (!draft.receiptPath.isNullOrBlank()) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val shared = ReceiptAttachmentStore.shareReceipt(context, draft.receiptPath, draft.title)
+                                            if (!shared) {
+                                                onShowMessage("Could not share QR image — tap Copy ID & Open App instead")
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("scan_share_qr_image_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Share QR Image to UPI App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val amt = resolvedPaise
+                                        if (amt == null || amt <= 0L) {
+                                            onShowMessage("Enter an amount to try a direct UPI link")
+                                        } else {
+                                            ContraPaiseEngine.buildUpiPaymentUriFromScannedQr(
+                                                rawUpiUri = draft.rawUpiUri,
+                                                payeeUpiId = draft.payeeUpiId,
+                                                payeeName = draft.title,
+                                                amountPaise = amt,
+                                                transactionNote = draft.note ?: "Expense payment"
+                                            ).onSuccess(triggerDirectUpiLink)
+                                                .onFailure { err ->
+                                                    val msg = err.localizedMessage ?: "Invalid UPI QR details"
                                                     upiPaymentError = msg
                                                     onShowMessage(msg)
                                                 }
-                                                installedUpiApps.size == 1 -> {
-                                                    launchUpiUriWithPackage(uri, finalDraft, installedUpiApps.first().packageName)
-                                                }
-                                                else -> {
-                                                    pendingUpiLaunchUri = uri
-                                                    pendingUpiDraft = finalDraft
-                                                    showUpiAppPicker = true
-                                                }
-                                            }
-                                        }.onFailure { err ->
-                                            val msg = err.localizedMessage ?: "Invalid UPI QR details"
-                                            upiPaymentError = msg
-                                            onShowMessage(msg)
                                         }
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("scan_pay_upi_and_record_button")
-                            ) {
-                                Icon(Icons.Default.CurrencyRupee, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Pay via UPI & Record Expense")
-                            }
-
-                            if (!draft.rawUpiUri.isNullOrBlank() && (isMerchantQr || upiPaymentError != null)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        ContraPaiseEngine.buildOriginalQrUri(draft.rawUpiUri)
-                                            .onSuccess { origUri ->
-                                                when {
-                                                    installedUpiApps.isEmpty() -> {
-                                                        val msg = "No UPI app detected on this device. Tap Copy ID & Open App or record manually."
-                                                        upiPaymentError = msg
-                                                        onShowMessage(msg)
-                                                    }
-                                                    installedUpiApps.size == 1 -> {
-                                                        launchUpiUriWithPackage(origUri, finalDraft, installedUpiApps.first().packageName)
-                                                    }
-                                                    else -> {
-                                                        pendingUpiLaunchUri = origUri
-                                                        pendingUpiDraft = finalDraft
-                                                        showUpiAppPicker = true
-                                                    }
-                                                }
-                                            }
-                                            .onFailure {
-                                                onShowMessage("Original QR could not be opened — use Copy ID & Open App")
-                                            }
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
-                                        .testTag("scan_open_original_qr_button")
+                                        .testTag("scan_pay_upi_and_record_button")
                                 ) {
-                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.CurrencyRupee, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open Original QR in App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Try Direct UPI Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                            }
 
-                            OutlinedButton(
-                                onClick = {
-                                    copyUpiAndOpenApp(
-                                        context = context,
-                                        upiId = draft.payeeUpiId,
-                                        preferredPackage = installedUpiApps.firstOrNull()?.packageName,
-                                        onShowMessage = onShowMessage
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("scan_copy_and_open_upi_button")
-                            ) {
-                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = installedUpiApps.firstOrNull()?.let { "Copy ID & Open ${it.label}" }
-                                        ?: "Copy UPI ID to Pay",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (!draft.rawUpiUri.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            ContraPaiseEngine.buildOriginalQrUri(draft.rawUpiUri)
+                                                .onSuccess(triggerDirectUpiLink)
+                                                .onFailure {
+                                                    onShowMessage("Original QR could not be opened — use Copy ID & Open App")
+                                                }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("scan_open_original_qr_button")
+                                    ) {
+                                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open Original QR in App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        val amt = resolvedPaise
+                                        if (amt == null || amt <= 0L) {
+                                            onShowMessage("Enter an amount to pay via UPI")
+                                        } else {
+                                            ContraPaiseEngine.buildUpiPaymentUriFromScannedQr(
+                                                rawUpiUri = draft.rawUpiUri,
+                                                payeeUpiId = draft.payeeUpiId,
+                                                payeeName = draft.title,
+                                                amountPaise = amt,
+                                                transactionNote = draft.note ?: "Expense payment"
+                                            ).onSuccess(triggerDirectUpiLink)
+                                                .onFailure { err ->
+                                                    val msg = err.localizedMessage ?: "Invalid UPI QR details"
+                                                    upiPaymentError = msg
+                                                    onShowMessage(msg)
+                                                }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("scan_pay_upi_and_record_button")
+                                ) {
+                                    Icon(Icons.Default.CurrencyRupee, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pay via UPI & Record Expense")
+                                }
+
+                                if (!draft.receiptPath.isNullOrBlank()) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val shared = ReceiptAttachmentStore.shareReceipt(context, draft.receiptPath, draft.title)
+                                            if (!shared) {
+                                                onShowMessage("Could not share QR image — tap Copy ID & Open App instead")
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("scan_share_qr_image_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Share QR Image to UPI App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+
+                                if (!draft.rawUpiUri.isNullOrBlank() && upiPaymentError != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            ContraPaiseEngine.buildOriginalQrUri(draft.rawUpiUri)
+                                                .onSuccess(triggerDirectUpiLink)
+                                                .onFailure {
+                                                    onShowMessage("Original QR could not be opened — use Copy ID & Open App")
+                                                }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("scan_open_original_qr_button")
+                                    ) {
+                                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open Original QR in App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        copyUpiAndOpenApp(
+                                            context = context,
+                                            upiId = draft.payeeUpiId,
+                                            preferredPackage = installedUpiApps.firstOrNull()?.packageName,
+                                            onShowMessage = onShowMessage
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("scan_copy_and_open_upi_button")
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(copyAndOpenLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
 
@@ -1116,7 +1205,7 @@ fun ScanExpenseScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Select which app should handle this payment. Selecting an app directly returns payment status back to ContraPay.",
+                            text = "Select an app to try paying directly. If GPay, PhonePe, or Paytm blocks the link under NPCI rules, use Let Android Choose or Copy ID & Open Manually.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1135,6 +1224,20 @@ fun ScanExpenseScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Pay with ${app.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                showUpiAppPicker = false
+                                launchUpiUriWithPackage(uriToLaunch, draftToLaunch, null)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("upi_picker_system_chooser")
+                        ) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Let Android Choose (No App Lock)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (!draftToLaunch.payeeUpiId.isNullOrBlank()) {
                             OutlinedButton(

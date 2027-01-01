@@ -59,6 +59,7 @@ import com.example.domain.ContraPaiseEngine
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContraCard
 import com.example.ui.components.SemanticStatusPill
+import com.example.ui.components.UpiPaymentGuideCard
 import com.example.ui.theme.LocalContraSurfaceTokens
 import com.example.ui.theme.LocalContraThemeConfig
 import com.example.viewmodel.ContraDashboardData
@@ -347,6 +348,15 @@ fun ContraScreen(
                     }
                 }
             } else {
+                if (data.contraSummaries.any { !it.contact.upiId.isNullOrBlank() }) {
+                    item(key = "contra_upi_guide") {
+                        UpiPaymentGuideCard(
+                            isMerchantQr = false,
+                            initiallyExpanded = false,
+                            testTag = "contra_upi_guide_card"
+                        )
+                    }
+                }
                 items(data.contraSummaries, key = { it.contact.id }) { summary ->
                     ContactLedgerCard(
                         summary = summary,

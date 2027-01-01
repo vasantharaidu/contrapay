@@ -70,4 +70,15 @@
     <string name="auth_subtitle">Paise-exact household cashbook, recurring bills &amp; mutual contra netting.</string>
     <string name="auth_sign_in_google">Sign in with Google</string>
     <string name="auth_offline_note">Encrypted cloud sync with offline Firestore ledger cache.</string>
+
+    <!-- UPI Payment Instructions -->
+    <string name="upi_guide_title">UPI Payment Instructions</string>
+    <string name="upi_guide_title_merchant">Why Merchant UPI Links Fail</string>
+    <string name="upi_guide_subtitle_collapsed">Tap for tips if GPay, PhonePe or Paytm blocks payment</string>
+    <string name="upi_guide_why_label">Why it fails:</string>
+    <string name="upi_guide_why_body">Google Pay, PhonePe &amp; Paytm block unsigned direct links from third-party apps (especially merchant/shop QRs) under NPCI security rules.</string>
+    <string name="upi_guide_merchant_label">For shop / merchant QRs:</string>
+    <string name="upi_guide_merchant_body">Tap Copy ID &amp; Open App (or Share QR Image to UPI App when a photo is attached), pay inside your UPI app, then come back to record it.</string>
+    <string name="upi_guide_personal_label">For personal UPI IDs:</string>
+    <string name="upi_guide_personal_body">Use Pay via UPI or Let Android Choose (No App Lock). If your app still rejects the link, copy the UPI ID and pay directly inside GPay/PhonePe.</string>
 </resources>
