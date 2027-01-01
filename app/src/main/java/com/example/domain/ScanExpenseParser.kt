@@ -3,7 +3,6 @@ package com.example.domain
 import android.net.Uri
 import com.example.data.LedgerCategory
 import com.example.data.WalletType
-import java.net.URLDecoder
 
 enum class ScanSource(val badgeLabel: String) {
     UPI_QR("UPI QR Scanned"),
@@ -115,8 +114,8 @@ object ScanExpenseParser {
 
         val lower = trimmed.lowercase()
         val uriString = when {
-            lower.startsWith("upi://") -> trimmed
-            lower.contains("pa=") && lower.contains("@") -> "upi://pay?$trimmed"
+            lower.startsWith("upi://") -> trimmed.replace(Regex("[\\r\\n]+"), "")
+            lower.contains("pa=") && lower.contains("@") -> "upi://pay?${trimmed.replace(Regex("[\\r\\n]+"), "").trimStart('?')}"
             else -> return null
         }
 
@@ -126,13 +125,16 @@ object ScanExpenseParser {
             return null
         }
 
-        val pa = decodeQueryParam(uri.getQueryParameter("pa"))?.trim()
+        val pa = readQueryParam(uri, "pa")
+            ?.replace("%40", "@", ignoreCase = true)
+            ?.replace(Regex("\\s+"), "")
+            ?.trimEnd('.', ',', ';', ':')
         if (pa.isNullOrBlank() || !pa.contains("@")) return null
 
-        val pnRaw = decodeQueryParam(uri.getQueryParameter("pn"))?.trim()
-        val amRaw = decodeQueryParam(uri.getQueryParameter("am"))?.trim()
-        val tnRaw = decodeQueryParam(uri.getQueryParameter("tn"))?.trim()
-        val mcRaw = decodeQueryParam(uri.getQueryParameter("mc"))?.trim()
+        val pnRaw = readQueryParam(uri, "pn")
+        val amRaw = readQueryParam(uri, "am")
+        val tnRaw = readQueryParam(uri, "tn")
+        val mcRaw = readQueryParam(uri, "mc")
 
         val displayTitle = pnRaw?.takeIf { it.isNotBlank() }
             ?: pa.substringBefore("@").replace('.', ' ').replace('_', ' ')
@@ -165,6 +167,20 @@ object ScanExpenseParser {
         )
     }
 
+    private fun readQueryParam(uri: Uri, key: String): String? {
+        return runCatching {
+            // Android's Uri.getQueryParameter already decodes percent-encoding; do not double-decode.
+            val direct = uri.getQueryParameter(key)
+            if (direct != null) {
+                direct.trim()
+            } else {
+                // Handle uppercase/mixed-case keys such as PA= or PN= in non-standard QRs.
+                val matchingKey = uri.queryParameterNames.firstOrNull { it.equals(key, ignoreCase = true) }
+                matchingKey?.let { uri.getQueryParameter(it)?.trim() }
+            }
+        }.getOrNull()
+    }
+
     /**
      * Parses raw text from ML Kit Text Recognition on paper receipts, store bills,
      * or UPI payment confirmation screenshots (GPay / PhonePe / Paytm).
@@ -184,7 +200,7 @@ object ScanExpenseParser {
 
         val upiIdMatch = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}(?:\.[a-zA-Z]{2,})?\b""")
             .findAll(rawText)
-            .map { it.value }
+            .map { it.value.trimEnd('.', ',', ';', ':') }
             .firstOrNull { ContraPaiseEngine.isLikelyValidUpiId(it) }
         val isUpiScreenshot = rawText.contains("UPI", ignoreCase = true) ||
             rawText.contains("Google Pay", ignoreCase = true) ||
@@ -352,15 +368,6 @@ object ScanExpenseParser {
                 .any { lower.contains(it) } -> LedgerCategory.EMIS
 
             else -> LedgerCategory.OTHER
-        }
-    }
-
-    private fun decodeQueryParam(value: String?): String? {
-        if (value == null) return null
-        return try {
-            URLDecoder.decode(value, "UTF-8")
-        } catch (_: Exception) {
-            value
         }
     }
 }

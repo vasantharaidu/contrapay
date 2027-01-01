@@ -273,13 +273,38 @@ object ContraPaiseEngine {
         return cleaned.ifBlank { fallback }
     }
 
+    private fun encodeUpiQueryValue(value: String): String {
+        return java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
+
+    /**
+     * Ensures the `pa=` parameter in a raw `upi://pay?...` string uses a literal `@`
+     * instead of `%40` (some UPI apps fail with "Receiver UPI ID or VPA unavailable" on `%40`),
+     * while preserving every other parameter and signature byte verbatim.
+     */
+    private fun normalizeRawUpiPa(rawUri: String): String {
+        val cleaned = rawUri.trim().replace(Regex("[\\r\\n]+"), "")
+        return cleaned.replace(Regex("([?&][pP][aA]=[^&#]*?)%40"), "$1@")
+    }
+
+    fun buildOriginalQrUri(rawUpiUri: String?): Result<Uri> {
+        val raw = rawUpiUri?.trim()?.takeIf { it.lowercase().startsWith("upi://") }
+            ?: return Result.failure(IllegalArgumentException("No original UPI QR payload available"))
+        val normalized = normalizeRawUpiPa(raw)
+        return runCatching { Uri.parse(normalized) }
+    }
+
     fun buildUpiPaymentUri(
         payeeUpiId: String,
         payeeName: String,
         amountPaise: Long,
-        transactionNote: String
+        transactionNote: String,
+        merchantCategoryCode: String? = null
     ): Result<Uri> {
         val trimmedUpi = payeeUpiId.trim()
+            .replace("%40", "@", ignoreCase = true)
+            .replace(Regex("\\s+"), "")
+            .trimEnd('.', ',', ';', ':')
         if (trimmedUpi.isBlank() || !isLikelyValidUpiId(trimmedUpi)) {
             return Result.failure(IllegalArgumentException("Valid UPI ID (e.g. name@okaxis) is required"))
         }
@@ -289,23 +314,67 @@ object ContraPaiseEngine {
         val rupeesDecimal = "${amountPaise / 100L}.${(amountPaise % 100L).toString().padStart(2, '0')}"
         val cleanName = sanitizeUpiNote(payeeName, fallback = "UPI Payee", maxLen = 50)
         val cleanNote = sanitizeUpiNote(transactionNote, fallback = "Payment", maxLen = 50)
-        val uri = Uri.Builder()
-            .scheme("upi")
-            .authority("pay")
-            .appendQueryParameter("pa", trimmedUpi)
-            .appendQueryParameter("pn", cleanName)
-            .appendQueryParameter("am", rupeesDecimal)
-            .appendQueryParameter("cu", "INR")
-            .appendQueryParameter("tn", cleanNote)
-            .build()
-        return Result.success(uri)
+        val cleanMc = merchantCategoryCode?.trim()?.takeIf { it.isNotBlank() && it.all(Char::isDigit) && it != "0000" }
+        // Build query string manually so '@' in `pa=` stays literal (Uri.Builder encodes '@' as '%40',
+        // which causes Google Pay / PhonePe / Paytm / BHIM to return "Receiver UPI ID or VPA unavailable").
+        val query = buildString {
+            append("pa=").append(trimmedUpi)
+            append("&pn=").append(encodeUpiQueryValue(cleanName))
+            if (cleanMc != null) {
+                append("&mc=").append(cleanMc)
+            }
+            append("&am=").append(rupeesDecimal)
+            append("&cu=INR")
+            append("&tn=").append(encodeUpiQueryValue(cleanNote))
+        }
+        return runCatching { Uri.parse("upi://pay?$query") }
     }
 
     /**
-     * Builds a payment URI from a scanned UPI QR while preserving original NPCI merchant parameters
-     * (`mc`, `mode`, `orgid`, `tr`, `tid`, `mid`, `msid`, `mtid`, `url`, `sign`, etc.).
-     * Rebuilding from scratch without these parameters is a primary reason Google Pay rejects
-     * merchant QR intents from third-party apps.
+     * Returns true when a scanned QR or UPI ID looks like a business/merchant QR
+     * (signed QR, merchant category code, orgid, or known merchant VPA handle).
+     * Google Pay India & PhonePe frequently reject third-party app launches for these QRs.
+     */
+    fun isMerchantOrSignedQr(rawUpiUri: String?, payeeUpiId: String?): Boolean {
+        val raw = rawUpiUri?.trim().orEmpty()
+        if (raw.lowercase().startsWith("upi://")) {
+            val uri = runCatching { Uri.parse(normalizeRawUpiPa(raw)) }.getOrNull()
+            if (uri != null) {
+                val names = runCatching { uri.queryParameterNames.map { it.lowercase() }.toSet() }.getOrDefault(emptySet())
+                val mc = runCatching { uri.getQueryParameter("mc")?.trim() }.getOrNull()
+                val mode = runCatching { uri.getQueryParameter("mode")?.trim() }.getOrNull()
+                if ("sign" in names || "orgid" in names || "mid" in names || "msid" in names || "mtid" in names) {
+                    return true
+                }
+                if (!mc.isNullOrBlank() && mc != "0000") return true
+                if (!mode.isNullOrBlank() && mode in setOf("02", "04", "05", "15", "19")) return true
+            }
+        }
+        val vpa = payeeUpiId?.trim()?.lowercase().orEmpty()
+        if (vpa.isBlank()) return false
+        return vpa.startsWith("paytmqr") ||
+            vpa.startsWith("bharatpe") ||
+            vpa.startsWith("gpay-") ||
+            vpa.startsWith("yespay") ||
+            vpa.startsWith("pinelabs") ||
+            vpa.startsWith("phonepe") ||
+            Regex("""^q\d+@""").containsMatchIn(vpa) ||
+            vpa.endsWith("@fbpe") ||
+            vpa.endsWith("@okbizaxis") ||
+            vpa.endsWith("@okbizicici") ||
+            vpa.endsWith("@okbizhdfcbank") ||
+            vpa.endsWith("@okbizsbi")
+    }
+
+    /**
+     * Builds a payment URI from a scanned UPI QR:
+     * - Keeps literal `@` in `pa=` (never `%40`) and `%20` for spaces (never `+`).
+     * - If the QR carries a bank `sign` AND the exact amount/currency match unchanged,
+     *   returns the original URI verbatim so the cryptographic signature remains valid.
+     * - Otherwise builds a clean NPCI-compliant URI (`pa`, `pn`, optional `mc`, `am`, `cu=INR`, `tn`)
+     *   without stale `sign`, `mode`, `orgid`, or `tr` fields. Preserving `mc` on static merchant QRs
+     *   prevents UPI apps from treating merchant-only VPAs (e.g. PaytmQR / BharatPe / Q...@ybl) as
+     *   missing personal VPAs.
      */
     fun buildUpiPaymentUriFromScannedQr(
         rawUpiUri: String?,
@@ -314,58 +383,39 @@ object ContraPaiseEngine {
         amountPaise: Long,
         transactionNote: String
     ): Result<Uri> {
-        val raw = rawUpiUri?.trim()
+        if (amountPaise <= 0L) {
+            return Result.failure(IllegalArgumentException("Payment amount must be greater than ₹0.00"))
+        }
+        var origMc: String? = null
+        val raw = rawUpiUri?.trim()?.let { normalizeRawUpiPa(it) }
         if (!raw.isNullOrBlank() && raw.lowercase().startsWith("upi://")) {
             val original = runCatching { Uri.parse(raw) }.getOrNull()
             if (original != null) {
-                if (amountPaise <= 0L) {
-                    return Result.failure(IllegalArgumentException("Payment amount must be greater than ₹0.00"))
-                }
-                val origAmountPaise = original.getQueryParameter("am")
+                val origScheme = original.scheme?.lowercase()
+                val origAuthority = original.authority?.lowercase()
+                val origSign = runCatching { original.getQueryParameter("sign")?.trim() }.getOrNull()
+                origMc = runCatching { original.getQueryParameter("mc")?.trim() }.getOrNull()
+                val origAmountPaise = runCatching { original.getQueryParameter("am") }
+                    .getOrNull()
                     ?.let { parseInrToPaise(it) }
                     ?.takeIf { it > 0L }
-                val hasCurrency = !original.getQueryParameter("cu").isNullOrBlank()
-                // Exact match with original QR amount & currency -> return verbatim so cryptographic `sign` stays valid!
-                if (origAmountPaise == amountPaise && hasCurrency) {
+                val hasCurrency = !runCatching { original.getQueryParameter("cu") }.getOrNull().isNullOrBlank()
+                val hasValidSignedExactAmount = !origSign.isNullOrBlank() &&
+                    origAmountPaise == amountPaise &&
+                    hasCurrency &&
+                    origScheme == "upi" &&
+                    origAuthority == "pay"
+                if (hasValidSignedExactAmount) {
                     return Result.success(original)
                 }
-
-                // Preserve every original NPCI parameter, only updating `am` (and adding `cu=INR` if missing).
-                // Drop `sign` only if modifying `am`, because a bank-signed QR won't match a tampered amount.
-                val rupeesDecimal = "${amountPaise / 100L}.${(amountPaise % 100L).toString().padStart(2, '0')}"
-                val builder = Uri.Builder()
-                    .scheme(original.scheme ?: "upi")
-                    .authority(original.authority ?: "pay")
-                val names = original.queryParameterNames
-                var wroteAmount = false
-                var wroteCurrency = false
-                for (key in names) {
-                    val lower = key.lowercase()
-                    if (lower == "sign" && origAmountPaise != amountPaise) continue
-                    val value = original.getQueryParameter(key) ?: continue
-                    when (lower) {
-                        "am" -> {
-                            builder.appendQueryParameter(key, rupeesDecimal)
-                            wroteAmount = true
-                        }
-                        "cu" -> {
-                            builder.appendQueryParameter(key, value.ifBlank { "INR" })
-                            wroteCurrency = true
-                        }
-                        "tn" -> builder.appendQueryParameter(key, sanitizeUpiNote(value, "Payment"))
-                        else -> builder.appendQueryParameter(key, value)
-                    }
-                }
-                if (!wroteAmount) builder.appendQueryParameter("am", rupeesDecimal)
-                if (!wroteCurrency) builder.appendQueryParameter("cu", "INR")
-                return Result.success(builder.build())
             }
         }
         return buildUpiPaymentUri(
             payeeUpiId = payeeUpiId,
             payeeName = payeeName,
             amountPaise = amountPaise,
-            transactionNote = transactionNote
+            transactionNote = transactionNote,
+            merchantCategoryCode = origMc
         )
     }
 
@@ -376,19 +426,56 @@ object ContraPaiseEngine {
         CANCELLED
     }
 
+    private fun extractQueryField(response: String?, vararg keys: String): String? {
+        if (response.isNullOrBlank()) return null
+        val pairs = response.split('&')
+        for (target in keys) {
+            val match = pairs.firstOrNull { it.startsWith("$target=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.trim()
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
     fun parseUpiPaymentStatus(response: String?, statusExtra: String? = null): UpiPaymentOutcome {
-        val statusFromResponse = response
-            ?.split('&')
-            ?.firstOrNull { it.startsWith("Status=", ignoreCase = true) }
-            ?.substringAfter('=')
-            ?.trim()
+        val statusFromResponse = extractQueryField(response, "Status", "status", "txnStatus")
+            ?.uppercase()
+        val responseCode = extractQueryField(response, "responseCode", "ResponseCode")
             ?.uppercase()
         val normalized = (statusFromResponse ?: statusExtra?.trim()?.uppercase()).orEmpty()
         return when {
-            normalized == "SUCCESS" -> UpiPaymentOutcome.SUCCESS
+            normalized == "SUCCESS" || responseCode == "00" -> UpiPaymentOutcome.SUCCESS
             normalized == "SUBMITTED" || normalized == "PENDING" -> UpiPaymentOutcome.PENDING
             normalized == "FAILURE" || normalized == "FAILED" -> UpiPaymentOutcome.FAILURE
+            !responseCode.isNullOrBlank() && responseCode != "00" -> UpiPaymentOutcome.FAILURE
             else -> UpiPaymentOutcome.CANCELLED
+        }
+    }
+
+    /**
+     * Converts UPI response strings and NPCI error codes into a clear plain-language reason.
+     */
+    fun describeUpiFailure(response: String?, statusExtra: String? = null): String {
+        val code = extractQueryField(response, "responseCode", "ResponseCode")?.uppercase()
+        val detail = when (code) {
+            "U17", "ZX" -> "Receiver UPI ID or VPA was unavailable ($code)."
+            "U30", "ZM", "Z9" -> "Bank or UPI PIN check declined the request ($code)."
+            "U16" -> "Merchant risk or third-party app limit blocked this payment ($code)."
+            "U28", "91" -> "Bank server timed out — please wait a minute or pay directly inside GPay ($code)."
+            "U67", "UX" -> "UPI ID or QR parameters were rejected by the app ($code)."
+            "51", "Z6" -> "Insufficient balance in the selected bank account ($code)."
+            "ZD", "ZA" -> "Payment was declined or cancelled inside the UPI app ($code)."
+            else -> null
+        }
+        if (detail != null) {
+            return "$detail For merchant QRs, tap Open Original QR (enter amount in app) or copy the UPI ID to pay directly inside GPay / PhonePe."
+        }
+        val status = extractQueryField(response, "Status", "status", "txnStatus") ?: statusExtra?.trim()
+        return if (!status.isNullOrBlank()) {
+            "UPI app returned '$status'. If it says receiver VPA unavailable, tap Open Original QR (enter amount in app) or scan directly inside GPay."
+        } else {
+            "Payment did not complete or was blocked by your UPI app. Tap Open Original QR or Copy ID & Open App."
         }
     }
 
