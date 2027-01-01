@@ -131,11 +131,12 @@ fun BillsBudgetsScreen(
         frequency: BillFrequency,
         active: Boolean,
         reminderEnabled: Boolean,
-        reminderDaysBefore: Int
+        reminderDaysBefore: Int,
+        monthKey: String
     ) -> Unit,
     onMarkBillPaid: (RecurringBill, Long) -> Unit,
     onLogDailySpend: (RecurringBill, Long, String?) -> Unit,
-    onImportBills: (List<ParsedRecurringBillRow>, AccountWallet) -> Unit,
+    onImportBills: (List<ParsedRecurringBillRow>, AccountWallet, String) -> Unit,
     showImportDialog: Boolean,
     onShowImportDialogChange: (Boolean) -> Unit,
     templateImportState: com.example.viewmodel.TemplateImportUiState,
@@ -150,7 +151,6 @@ fun BillsBudgetsScreen(
 ) {
     val context = LocalContext.current
     val tokens = LocalContraSurfaceTokens.current
-    val todayDay = remember { Calendar.getInstance().get(Calendar.DAY_OF_MONTH) }
     val todayWeekday = remember { BillFrequency.todayWeekdayOneToSeven() }
     val currentWeekKey = remember { BillFrequency.currentWeekKey() }
 
@@ -169,7 +169,7 @@ fun BillsBudgetsScreen(
         }
     }
 
-    val availableMonths = remember(data.budgets, data.currentMonthKey) {
+    val availableMonths = remember(data.budgets, data.bills, data.currentMonthKey) {
         val fmt = SimpleDateFormat("yyyy-MM", Locale.US)
         val generated = (-2..2).map { offset ->
             Calendar.getInstance().apply {
@@ -177,10 +177,11 @@ fun BillsBudgetsScreen(
                 add(Calendar.MONTH, offset)
             }.let { fmt.format(it.time) }
         }
-        val fromExisting = data.budgets
+        val fromBudgets = data.budgets
             .filter { it.budget.budgetPeriodEnum == BudgetPeriod.MONTHLY }
             .map { it.budget.monthKey }
-        (generated + fromExisting + listOf(data.currentMonthKey))
+        val fromBills = data.bills.mapNotNull { it.monthKey?.trim()?.takeIf { m -> m.matches(Regex("^\\d{4}-\\d{2}$")) } }
+        (generated + fromBudgets + fromBills + listOf(data.currentMonthKey))
             .distinct()
             .sortedDescending()
     }
@@ -215,6 +216,10 @@ fun BillsBudgetsScreen(
                 it.budget.budgetPeriodEnum == BudgetPeriod.OCCASION
             }
         }
+    }
+
+    val filteredBills = remember(data.bills, selectedMonthKey, data.currentMonthKey) {
+        data.bills.filter { it.belongsToMonth(selectedMonthKey, data.currentMonthKey) }
     }
 
     val previousMonthKey = remember(selectedMonthKey) { shiftMonthKey(selectedMonthKey, -1) }
@@ -289,13 +294,19 @@ fun BillsBudgetsScreen(
                             item.sourceBudget?.budgetPeriodEnum == BudgetPeriod.WEEKLY -> item.sourceBudget.effectiveWeeklyDays
                             else -> emptyList()
                         }
+                        val itemTargetMonth = when {
+                            item.sourceBill != null -> item.sourceBill.effectiveMonthKey(data.currentMonthKey)
+                            item.sourceBudget?.budgetPeriodEnum == BudgetPeriod.MONTHLY -> item.sourceBudget.monthKey
+                            else -> data.currentMonthKey
+                        }
                         BudgetReminderHelper.openCalendarReminderIntent(
                             context = context,
                             title = item.title,
                             amountPaise = item.amountPaise,
                             dueDayOfMonth = item.dueDayOfMonth,
                             reminderDaysBefore = item.reminderDaysBefore,
-                            weeklyDays = itemWeeklyDays
+                            weeklyDays = itemWeeklyDays,
+                            targetMonthKey = itemTargetMonth
                         ).onFailure {
                             onShowMessage("No Calendar app available on device")
                         }
@@ -620,10 +631,46 @@ fun BillsBudgetsScreen(
             }
         }
 
-        // Section 2: Recurring Bills & Subscriptions (Weekly & Monthly)
+        // Section 2: Recurring Bills & Subscriptions (Scoped to selected month)
         item(key = "bills_section_header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Recurring Bills & Weekly Essentials", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recurring Bills & Weekly Essentials",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SemanticStatusPill(
+                        label = when {
+                            selectedMonthKey == data.currentMonthKey -> "$selectedMonthKey (Now)"
+                            selectedMonthKey > data.currentMonthKey -> "$selectedMonthKey (Upcoming)"
+                            else -> selectedMonthKey
+                        },
+                        tone = if (selectedMonthKey > data.currentMonthKey) BadgeTone.CONTRA else BadgeTone.NEUTRAL
+                    )
+                }
+                if (selectedBudgetTab != BudgetPeriod.MONTHLY) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(availableMonths, key = { "bills_month_$it" }) { m ->
+                            val monthBillCount = data.bills.count { it.belongsToMonth(m, data.currentMonthKey) }
+                            val label = buildString {
+                                append(m)
+                                if (m == data.currentMonthKey) append(" (Now)")
+                                if (monthBillCount > 0) append(" • $monthBillCount")
+                            }
+                            FilterChip(
+                                selected = selectedMonthKey == m,
+                                onClick = { selectedMonthKey = m },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("bills_month_$m")
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -662,23 +709,28 @@ fun BillsBudgetsScreen(
             }
         }
 
-        // Recurring Budget vs Actual / Running Spend summary card
-        if (data.bills.isNotEmpty()) {
+        // Recurring Budget vs Actual / Running Spend summary card (for selectedMonthKey)
+        if (filteredBills.isNotEmpty()) {
             item(key = "recurring_budget_actual_summary") {
-                val dailyBills = data.bills.filter { it.frequencyEnum == BillFrequency.DAILY }
-                val fixedBills = data.bills.filter { it.frequencyEnum != BillFrequency.DAILY }
-                val totalBudget = data.bills.sumOf { it.amountPaise }
+                val dailyBills = filteredBills.filter { it.frequencyEnum == BillFrequency.DAILY }
+                val fixedBills = filteredBills.filter { it.frequencyEnum != BillFrequency.DAILY }
+                val totalBudget = filteredBills.sumOf { it.amountPaise }
                 val paidFixedBills = fixedBills.filter { bill ->
+                    val billMonth = bill.effectiveMonthKey(data.currentMonthKey)
                     if (bill.frequencyEnum == BillFrequency.WEEKLY) {
-                        BillFrequency.evaluateWeeklySchedule(
-                            weeklyDays = bill.effectiveWeeklyDays,
-                            todayWeekday = todayWeekday,
-                            currentWeekKey = currentWeekKey,
-                            lastPaidMonthKey = bill.lastPaidMonthKey,
-                            fallbackDay = bill.dueDayOfMonth
-                        ).isAllPaidThisWeek
+                        if (billMonth != data.currentMonthKey) {
+                            bill.lastPaidMonthKey == billMonth
+                        } else {
+                            BillFrequency.evaluateWeeklySchedule(
+                                weeklyDays = bill.effectiveWeeklyDays,
+                                todayWeekday = todayWeekday,
+                                currentWeekKey = currentWeekKey,
+                                lastPaidMonthKey = bill.lastPaidMonthKey,
+                                fallbackDay = bill.dueDayOfMonth
+                            ).isAllPaidThisWeek
+                        }
                     } else {
-                        bill.lastPaidMonthKey == data.currentMonthKey
+                        bill.lastPaidMonthKey == billMonth
                     }
                 }
                 val fixedActualSum = paidFixedBills.sumOf { it.lastActualPaidPaise ?: it.amountPaise }
@@ -772,16 +824,16 @@ fun BillsBudgetsScreen(
             }
         }
 
-        if (data.bills.isEmpty()) {
+        if (filteredBills.isEmpty()) {
             item(key = "empty_bills") {
                 ContraCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("No recurring bills tracked yet", style = MaterialTheme.typography.titleSmall)
+                        Text("No recurring bills for $selectedMonthKey", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "Add weekly essentials like Milk, Fruits, and Veggies or import from Excel / Notepad (duplicates auto-skipped).",
+                            text = "Add bills or import from Excel / Notepad for $selectedMonthKey — deleting or editing here will not affect other months.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -789,10 +841,12 @@ fun BillsBudgetsScreen(
                 }
             }
         } else {
-            items(data.bills, key = { it.id }) { bill ->
+            items(filteredBills, key = { it.id }) { bill ->
+                val billMonthKey = bill.effectiveMonthKey(data.currentMonthKey)
                 val isDaily = bill.frequencyEnum == BillFrequency.DAILY
                 val isWeekly = bill.frequencyEnum == BillFrequency.WEEKLY
-                val weeklySchedule = if (isWeekly) {
+                val isFutureMonth = billMonthKey > data.currentMonthKey
+                val weeklySchedule = if (isWeekly && !isFutureMonth) {
                     BillFrequency.evaluateWeeklySchedule(
                         weeklyDays = bill.effectiveWeeklyDays,
                         todayWeekday = todayWeekday,
@@ -801,11 +855,11 @@ fun BillsBudgetsScreen(
                         fallbackDay = bill.dueDayOfMonth
                     )
                 } else null
-                val activeCycleKey = weeklySchedule?.activeCycleKey ?: data.currentMonthKey
+                val activeCycleKey = weeklySchedule?.activeCycleKey ?: billMonthKey
                 val isPaidThisCycle = when {
                     isDaily -> false
                     weeklySchedule != null -> weeklySchedule.isAllPaidThisWeek
-                    else -> bill.lastPaidMonthKey == activeCycleKey
+                    else -> bill.lastPaidMonthKey == billMonthKey
                 }
 
                 if (isDaily) {
@@ -850,7 +904,7 @@ fun BillsBudgetsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(bill.title, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        text = "Daily Expense • ${bill.walletName} (${data.currentMonthKey})",
+                                        text = "Daily Expense • ${bill.walletName} • $billMonthKey",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -937,24 +991,35 @@ fun BillsBudgetsScreen(
                     val weeklyDaysLabel = if (isWeekly) {
                         BillFrequency.formatWeeklyDaysLabel(bill.effectiveWeeklyDays, bill.dueDayOfMonth)
                     } else ""
-                    val (dueLabel, dueTone, dueIcon) = if (weeklySchedule != null) {
-                        val targetName = BillFrequency.weekdayShortLabel(weeklySchedule.targetWeekday)
-                        val delta = weeklySchedule.daysDelta
-                        when {
-                            isPaidThisCycle -> Triple("Paid ($currentWeekKey)", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
-                            delta == 0 -> Triple("Due Today ($targetName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                            delta < 0 -> Triple("Overdue ${-delta}d ($targetName)", BadgeTone.OWED, Icons.Default.Warning)
-                            delta <= 2 -> Triple("Due in ${delta}d ($targetName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                            bill.effectiveWeeklyDays.size > 1 -> Triple(weeklyDaysLabel, BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
-                            else -> Triple("Every $targetName", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                    val (dueLabel, dueTone, dueIcon) = when {
+                        isPaidThisCycle -> {
+                            val paidLabel = if (weeklySchedule != null) "Paid ($currentWeekKey)" else "Paid ($billMonthKey)"
+                            Triple(paidLabel, BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
                         }
-                    } else {
-                        val daysDelta = bill.dueDayOfMonth - todayDay
-                        when {
-                            isPaidThisCycle -> Triple("Paid (${data.currentMonthKey})", BadgeTone.RECEIVABLE, Icons.Default.CheckCircle)
-                            daysDelta < 0 -> Triple("Overdue ${-daysDelta}d", BadgeTone.OWED, Icons.Default.Warning)
-                            daysDelta <= 3 -> Triple("Due in ${daysDelta}d", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
-                            else -> Triple("Due Day ${bill.dueDayOfMonth}", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                        isWeekly && isFutureMonth -> {
+                            val label = if (bill.effectiveWeeklyDays.size > 1) "$weeklyDaysLabel" else "Scheduled"
+                            Triple(label, BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                        }
+                        weeklySchedule != null -> {
+                            val targetName = BillFrequency.weekdayShortLabel(weeklySchedule.targetWeekday)
+                            val delta = weeklySchedule.daysDelta
+                            when {
+                                delta == 0 -> Triple("Due Today ($targetName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                                delta < 0 -> Triple("Overdue ${-delta}d ($targetName)", BadgeTone.OWED, Icons.Default.Warning)
+                                delta <= 2 -> Triple("Due in ${delta}d ($targetName)", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                                bill.effectiveWeeklyDays.size > 1 -> Triple(weeklyDaysLabel, BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                                else -> Triple("Every $targetName", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                            }
+                        }
+                        else -> {
+                            val daysDelta = BudgetReminderHelper.daysUntilMonthlyDue(billMonthKey, bill.dueDayOfMonth)
+                            when {
+                                daysDelta < 0 -> Triple("Overdue ${-daysDelta}d", BadgeTone.OWED, Icons.Default.Warning)
+                                daysDelta == 0 -> Triple("Due Today", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                                daysDelta == 1 -> Triple("Due Tomorrow", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                                daysDelta <= 3 -> Triple("Due in ${daysDelta}d", BadgeTone.AWAITING, Icons.Default.NotificationsActive)
+                                else -> Triple("Due Day ${bill.dueDayOfMonth}", BadgeTone.NEUTRAL, Icons.Default.CalendarMonth)
+                            }
                         }
                     }
 
@@ -995,7 +1060,7 @@ fun BillsBudgetsScreen(
                                         " • Remind $lead"
                                     } else ""
                                     Text(
-                                        text = "$schedulePrefix • ${bill.walletName}$paidMidWeekTag$reminderTag",
+                                        text = "$schedulePrefix • $billMonthKey • ${bill.walletName}$paidMidWeekTag$reminderTag",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1089,7 +1154,8 @@ fun BillsBudgetsScreen(
                                                 amountPaise = bill.amountPaise,
                                                 dueDayOfMonth = weeklySchedule?.targetWeekday ?: bill.dueDayOfMonth,
                                                 reminderDaysBefore = bill.reminderDaysBefore,
-                                                weeklyDays = if (isWeekly) bill.effectiveWeeklyDays else emptyList()
+                                                weeklyDays = if (isWeekly) bill.effectiveWeeklyDays else emptyList(),
+                                                targetMonthKey = billMonthKey
                                             ).onFailure { onShowMessage("No Calendar app detected") }
                                         }
                                     ) {
@@ -1173,13 +1239,17 @@ fun BillsBudgetsScreen(
             wallets = data.wallets.map { it.wallet },
             existingBill = editingBill,
             preset = billPreset,
+            initialMonthKey = editingBill?.effectiveMonthKey(data.currentMonthKey) ?: selectedMonthKey,
+            currentMonthKey = data.currentMonthKey,
+            availableMonths = availableMonths,
             onDismiss = {
                 showBillDialog = false
                 editingBill = null
                 billPreset = null
             },
-            onSave = { title, cat, amountPaise, dueDay, weeklyDays, wallet, upi, freq, remEnabled, remDays ->
-                onSaveBill(editingBill?.id, title, cat, amountPaise, dueDay, weeklyDays, wallet, upi, freq, true, remEnabled, remDays)
+            onSave = { title, cat, amountPaise, dueDay, weeklyDays, wallet, upi, freq, remEnabled, remDays, billMonth ->
+                onSaveBill(editingBill?.id, title, cat, amountPaise, dueDay, weeklyDays, wallet, upi, freq, true, remEnabled, remDays, billMonth)
+                selectedMonthKey = billMonth
                 showBillDialog = false
                 editingBill = null
                 billPreset = null
@@ -1191,14 +1261,18 @@ fun BillsBudgetsScreen(
         ImportRecurringBillsDialog(
             wallets = data.wallets.map { it.wallet },
             existingBills = data.bills,
+            initialMonthKey = selectedMonthKey,
+            currentMonthKey = data.currentMonthKey,
+            availableMonths = availableMonths,
             importState = templateImportState,
             onRequestPickFile = onRequestPickTemplateFile,
             onRequestSaveExcelTemplate = onRequestSaveExcelTemplate,
             onRequestSaveCsvTemplate = onRequestSaveCsvTemplate,
             onParseText = onParseTemplateText,
             onDismiss = { onShowImportDialogChange(false) },
-            onImportSelected = { rows, wallet ->
-                onImportBills(rows, wallet)
+            onImportSelected = { rows, wallet, targetMonth ->
+                selectedMonthKey = targetMonth
+                onImportBills(rows, wallet, targetMonth)
                 onShowImportDialogChange(false)
             },
             onDownloadExcelTemplate = {
@@ -1211,7 +1285,8 @@ fun BillsBudgetsScreen(
 
     val billBeingPaid = payingBill
     if (billBeingPaid != null) {
-        val cycle = if (billBeingPaid.frequencyEnum == BillFrequency.WEEKLY) {
+        val billMonth = billBeingPaid.effectiveMonthKey(data.currentMonthKey)
+        val cycle = if (billBeingPaid.frequencyEnum == BillFrequency.WEEKLY && billMonth == data.currentMonthKey) {
             BillFrequency.evaluateWeeklySchedule(
                 weeklyDays = billBeingPaid.effectiveWeeklyDays,
                 todayWeekday = todayWeekday,
@@ -1220,7 +1295,7 @@ fun BillsBudgetsScreen(
                 fallbackDay = billBeingPaid.dueDayOfMonth
             ).activeCycleKey
         } else {
-            data.currentMonthKey
+            billMonth
         }
         RecordRecurringPaymentDialog(
             bill = billBeingPaid,
@@ -1238,7 +1313,7 @@ fun BillsBudgetsScreen(
         LogDailyExpenseDialog(
             bill = dailyBillForLog,
             spentSoFarPaise = data.dailyBillSpentPaise[dailyBillForLog.id] ?: 0L,
-            monthKey = data.currentMonthKey,
+            monthKey = dailyBillForLog.effectiveMonthKey(data.currentMonthKey),
             onDismiss = { loggingDailyBill = null },
             onConfirm = { spendPaise, note ->
                 onLogDailySpend(dailyBillForLog, spendPaise, note)
@@ -1666,8 +1741,11 @@ private fun AddBillDialog(
     wallets: List<AccountWallet>,
     existingBill: RecurringBill? = null,
     preset: RecurringBillPreset? = null,
+    initialMonthKey: String,
+    currentMonthKey: String,
+    availableMonths: List<String>,
     onDismiss: () -> Unit,
-    onSave: (String, LedgerCategory, Long, Int, List<Int>, AccountWallet, String?, BillFrequency, Boolean, Int) -> Unit
+    onSave: (String, LedgerCategory, Long, Int, List<Int>, AccountWallet, String?, BillFrequency, Boolean, Int, String) -> Unit
 ) {
     val context = LocalContext.current
     val categories = remember { LedgerCategory.entries.filter { it.budgetEligible } }
@@ -1678,6 +1756,9 @@ private fun AddBillDialog(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully */ }
 
+    var selectedMonthKey by remember(existingBill?.id, initialMonthKey) {
+        mutableStateOf(initialMonthKey)
+    }
     var title by remember(existingBill?.id, preset) {
         mutableStateOf(existingBill?.title ?: preset?.title ?: "")
     }
@@ -1755,9 +1836,29 @@ private fun AddBillDialog(
                         )
                     }
                 }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "bill_month_label") {
+                        Text(
+                            text = "Month:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    items(availableMonths, key = { "dialog_bill_month_$it" }) { m ->
+                        FilterChip(
+                            selected = selectedMonthKey == m,
+                            onClick = { selectedMonthKey = m },
+                            label = { Text(if (m == currentMonthKey) "$m (Now)" else m) },
+                            modifier = Modifier.testTag("bill_dialog_month_$m")
+                        )
+                    }
+                }
                 if (selectedFreq == BillFrequency.DAILY) {
                     Text(
-                        text = "Daily expenses (like Newspaper, Milk, Tea) track Spent vs Remaining all month and are never marked as Paid.",
+                        text = "Daily expenses (like Newspaper, Milk, Tea) track Spent vs Remaining for $selectedMonthKey and are never marked as Paid.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -1962,7 +2063,8 @@ private fun AddBillDialog(
                             payeeUpi.trim().takeIf { it.isNotEmpty() },
                             selectedFreq,
                             if (selectedFreq == BillFrequency.DAILY) false else reminderEnabled,
-                            reminderDaysBefore
+                            reminderDaysBefore,
+                            selectedMonthKey
                         )
                     }
                 },

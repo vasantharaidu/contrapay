@@ -46,16 +46,62 @@ object BudgetReminderHelper {
     private const val CHANNEL_ID = "contrapay_due_reminders"
     private const val NOTIFICATION_ID = 4201
 
+    private val MONTH_KEY_REGEX = Regex("^(\\d{4})-(\\d{2})$")
+
+    /**
+     * Exact calendar day delta from [todayCalendar] to the due date inside [targetMonthKey] (YYYY-MM).
+     * Positive = due in the future, 0 = due today, negative = overdue.
+     * Example: today 2026-12-31 and target 2027-01 Day 1 => +1 (NOT -30).
+     */
+    fun daysUntilMonthlyDue(
+        targetMonthKey: String,
+        dueDayOfMonth: Int,
+        todayCalendar: Calendar = Calendar.getInstance()
+    ): Int {
+        val today = (todayCalendar.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val match = MONTH_KEY_REGEX.matchEntire(targetMonthKey.trim())
+        val dueYear = match?.groupValues?.get(1)?.toIntOrNull() ?: today.get(Calendar.YEAR)
+        val dueMonthZeroBased = (match?.groupValues?.get(2)?.toIntOrNull()?.minus(1))
+            ?.takeIf { it in 0..11 } ?: today.get(Calendar.MONTH)
+        val dueCal = Calendar.getInstance(today.timeZone).apply {
+            clear()
+            set(Calendar.YEAR, dueYear)
+            set(Calendar.MONTH, dueMonthZeroBased)
+            set(Calendar.DAY_OF_MONTH, 1)
+            val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+            set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, maxDay))
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val diffMillis = dueCal.timeInMillis - today.timeInMillis
+        return kotlin.math.round(diffMillis / 86_400_000.0).toInt()
+    }
+
     fun computeDueReminders(
         budgets: List<CategoryBudgetProgress>,
         bills: List<RecurringBill>,
-        currentMonthKey: String
+        currentMonthKey: String,
+        todayCalendar: Calendar = Calendar.getInstance()
     ): List<DueReminderItem> {
-        val cal = Calendar.getInstance()
-        val todayDay = cal.get(Calendar.DAY_OF_MONTH)
-        val maxDayInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val todayWeekday = BillFrequency.todayWeekdayOneToSeven()
-        val currentWeekKey = BillFrequency.currentWeekKey()
+        val todayWeekday = run {
+            when (todayCalendar.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> 1
+                Calendar.TUESDAY -> 2
+                Calendar.WEDNESDAY -> 3
+                Calendar.THURSDAY -> 4
+                Calendar.FRIDAY -> 5
+                Calendar.SATURDAY -> 6
+                else -> 7
+            }
+        }
+        val currentWeekKey = BillFrequency.weekKeyForMillis(todayCalendar.timeInMillis)
 
         val reminders = mutableListOf<DueReminderItem>()
 
@@ -65,15 +111,10 @@ object BudgetReminderHelper {
             if (!b.reminderEnabled) return@forEach
 
             val isWeeklyBudget = b.budgetPeriodEnum == BudgetPeriod.WEEKLY
-            val isActivePeriod = when (b.budgetPeriodEnum) {
-                BudgetPeriod.MONTHLY -> b.monthKey == currentMonthKey
-                BudgetPeriod.WEEKLY -> (b.weekKey ?: currentWeekKey) == currentWeekKey
-                BudgetPeriod.OCCASION -> true
-            }
-            if (!isActivePeriod) return@forEach
-
             val window = b.reminderDaysBefore.coerceIn(0, 14)
+
             if (isWeeklyBudget && b.effectiveWeeklyDays.isNotEmpty()) {
+                if ((b.weekKey ?: currentWeekKey) != currentWeekKey) return@forEach
                 val schedule = BillFrequency.evaluateWeeklySchedule(
                     weeklyDays = b.effectiveWeeklyDays,
                     todayWeekday = todayWeekday,
@@ -108,14 +149,26 @@ object BudgetReminderHelper {
             }
 
             val dueDay = b.dueDayOfMonth ?: return@forEach
-            val clampedDue = dueDay.coerceIn(1, maxDayInMonth)
-            val daysUntilDue = clampedDue - todayDay
+            val targetMonth = if (b.budgetPeriodEnum == BudgetPeriod.MONTHLY && b.monthKey.isNotBlank()) {
+                b.monthKey
+            } else {
+                currentMonthKey
+            }
+            if (b.budgetPeriodEnum == BudgetPeriod.MONTHLY && targetMonth < currentMonthKey) {
+                return@forEach
+            }
+            val daysUntilDue = daysUntilMonthlyDue(targetMonth, dueDay, todayCalendar)
+            // Future-month budgets can only remind as upcoming (never overdue)
+            if (b.budgetPeriodEnum == BudgetPeriod.MONTHLY && targetMonth > currentMonthKey && daysUntilDue < 0) {
+                return@forEach
+            }
 
             if (daysUntilDue <= window) {
+                val monthSuffix = if (targetMonth != currentMonthKey) " • $targetMonth" else ""
                 val scheduleText = when {
-                    daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d (Due Day $dueDay)"
-                    daysUntilDue == 0 -> "Due Today (Day $dueDay)"
-                    else -> "Due in ${daysUntilDue}d (Day $dueDay)"
+                    daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d (Due Day $dueDay$monthSuffix)"
+                    daysUntilDue == 0 -> "Due Today (Day $dueDay$monthSuffix)"
+                    else -> "Due in ${daysUntilDue}d (Day $dueDay$monthSuffix)"
                 }
                 reminders.add(
                     DueReminderItem(
@@ -133,15 +186,18 @@ object BudgetReminderHelper {
             }
         }
 
-        // 2. Recurring bills with reminders enabled (and not yet paid this cycle)
+        // 2. Recurring bills with reminders enabled (and not yet paid for their target cycle)
         bills.forEach { bill ->
             if (!bill.active || !bill.reminderEnabled) return@forEach
             if (bill.frequencyEnum == BillFrequency.DAILY) return@forEach
 
+            val billMonthKey = bill.effectiveMonthKey(currentMonthKey)
             val isWeekly = bill.frequencyEnum == BillFrequency.WEEKLY
             val window = bill.reminderDaysBefore.coerceIn(0, 14)
 
             if (isWeekly) {
+                // Skip weekly reminders scoped strictly to future or past months
+                if (billMonthKey != currentMonthKey) return@forEach
                 val schedule = BillFrequency.evaluateWeeklySchedule(
                     weeklyDays = bill.effectiveWeeklyDays,
                     todayWeekday = todayWeekday,
@@ -177,11 +233,14 @@ object BudgetReminderHelper {
                     )
                 }
             } else {
-                if (bill.lastPaidMonthKey == currentMonthKey) return@forEach
-                val clampedDue = bill.dueDayOfMonth.coerceIn(1, maxDayInMonth)
-                val daysUntilDue = clampedDue - todayDay
+                if (billMonthKey < currentMonthKey) return@forEach
+                if (bill.lastPaidMonthKey == billMonthKey) return@forEach
+                val daysUntilDue = daysUntilMonthlyDue(billMonthKey, bill.dueDayOfMonth, todayCalendar)
+                // Future-month bills can appear as upcoming within window, never overdue
+                if (billMonthKey > currentMonthKey && daysUntilDue < 0) return@forEach
                 if (daysUntilDue <= window) {
-                    val dueDescriptor = "Day ${bill.dueDayOfMonth}"
+                    val monthSuffix = if (billMonthKey != currentMonthKey) " • $billMonthKey" else ""
+                    val dueDescriptor = "Day ${bill.dueDayOfMonth}$monthSuffix"
                     val scheduleText = when {
                         daysUntilDue < 0 -> "Overdue by ${-daysUntilDue}d ($dueDescriptor)"
                         daysUntilDue == 0 -> "Due Today ($dueDescriptor)"
@@ -276,7 +335,8 @@ object BudgetReminderHelper {
         amountPaise: Long,
         dueDayOfMonth: Int,
         reminderDaysBefore: Int,
-        weeklyDays: List<Int> = emptyList()
+        weeklyDays: List<Int> = emptyList(),
+        targetMonthKey: String? = null
     ): Result<Unit> = runCatching {
         val now = Calendar.getInstance()
         val normalizedWeekly = weeklyDays.filter { it in 1..7 }.distinct().sorted()
@@ -303,6 +363,15 @@ object BudgetReminderHelper {
             }
         } else {
             Calendar.getInstance().apply {
+                val monthMatch = targetMonthKey?.trim()?.let { MONTH_KEY_REGEX.matchEntire(it) }
+                if (monthMatch != null) {
+                    val year = monthMatch.groupValues[1].toIntOrNull() ?: get(Calendar.YEAR)
+                    val monthZero = (monthMatch.groupValues[2].toIntOrNull()?.minus(1))
+                        ?.takeIf { it in 0..11 } ?: get(Calendar.MONTH)
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, monthZero)
+                    set(Calendar.DAY_OF_MONTH, 1)
+                }
                 val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
                 set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, maxDay))
                 set(Calendar.HOUR_OF_DAY, 9)
@@ -311,7 +380,7 @@ object BudgetReminderHelper {
                 set(Calendar.MILLISECOND, 0)
                 // Shift back by reminderDaysBefore if user wants advance reminder, or move to next month if passed
                 add(Calendar.DAY_OF_YEAR, -reminderDaysBefore.coerceIn(0, 14))
-                if (timeInMillis < now.timeInMillis - 60_000L) {
+                if (monthMatch == null && timeInMillis < now.timeInMillis - 60_000L) {
                     timeInMillis = now.timeInMillis
                     add(Calendar.MONTH, 1)
                     val nextMax = getActualMaximum(Calendar.DAY_OF_MONTH)

@@ -154,6 +154,7 @@ object DataArchiveSerializer {
                     put("walletName", bill.walletName)
                     bill.payeeUpiId?.let { put("payeeUpiId", it) }
                     put("frequency", bill.frequency)
+                    bill.monthKey?.let { put("monthKey", it) }
                     bill.lastPaidMonthKey?.let { put("lastPaidMonthKey", it) }
                     bill.lastActualPaidPaise?.let { put("lastActualPaidPaise", it) }
                     put("active", bill.active)
@@ -282,6 +283,7 @@ object DataArchiveSerializer {
                         walletName = o.optString("walletName", "Primary Bank"),
                         payeeUpiId = o.optNullableString("payeeUpiId"),
                         frequency = o.optString("frequency", BillFrequency.MONTHLY.name),
+                        monthKey = o.optNullableString("monthKey"),
                         lastPaidMonthKey = o.optNullableString("lastPaidMonthKey"),
                         lastActualPaidPaise = if (o.has("lastActualPaidPaise") && !o.isNull("lastActualPaidPaise")) {
                             o.optLong("lastActualPaidPaise", 0L).takeIf { it > 0L }

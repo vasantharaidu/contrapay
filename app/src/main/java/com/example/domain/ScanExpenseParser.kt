@@ -22,7 +22,8 @@ data class ScannedExpenseDraft(
     val source: ScanSource,
     val rawPreview: String? = null,
     val receiptPath: String? = null,
-    val entryDateMillis: Long? = null
+    val entryDateMillis: Long? = null,
+    val rawUpiUri: String? = null
 )
 
 /**
@@ -159,7 +160,8 @@ object ScanExpenseParser {
             payeeUpiId = pa,
             note = noteParts.joinToString(" • ").take(200),
             source = source,
-            rawPreview = trimmed.take(180)
+            rawPreview = trimmed.take(180),
+            rawUpiUri = uriString
         )
     }
 
@@ -180,7 +182,10 @@ object ScanExpenseParser {
         val amountPaise = extractTotalAmountPaise(lines, rawText)
         val category = inferCategory(text = "$title $rawText", mcc = null)
 
-        val upiIdMatch = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}\b""").find(rawText)?.value
+        val upiIdMatch = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}(?:\.[a-zA-Z]{2,})?\b""")
+            .findAll(rawText)
+            .map { it.value }
+            .firstOrNull { ContraPaiseEngine.isLikelyValidUpiId(it) }
         val isUpiScreenshot = rawText.contains("UPI", ignoreCase = true) ||
             rawText.contains("Google Pay", ignoreCase = true) ||
             rawText.contains("PhonePe", ignoreCase = true) ||

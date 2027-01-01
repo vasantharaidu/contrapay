@@ -490,6 +490,7 @@ data class RecurringBill(
     val walletName: String = "",
     val payeeUpiId: String? = null,
     val frequency: String = BillFrequency.MONTHLY.name,
+    val monthKey: String? = null,
     val lastPaidMonthKey: String? = null,
     val lastActualPaidPaise: Long? = null,
     val active: Boolean = true,
@@ -506,6 +507,18 @@ data class RecurringBill(
         } else {
             emptyList()
         }
+
+    fun effectiveMonthKey(fallbackMonthKey: String): String {
+        val candidate = monthKey?.trim()
+        return if (candidate != null && MONTH_KEY_REGEX.matches(candidate)) candidate else fallbackMonthKey
+    }
+
+    fun belongsToMonth(targetMonthKey: String, currentMonthKey: String): Boolean =
+        effectiveMonthKey(currentMonthKey) == targetMonthKey
+
+    companion object {
+        private val MONTH_KEY_REGEX = Regex("^\\d{4}-\\d{2}$")
+    }
 }
 
 enum class GroupType(val displayName: String) {

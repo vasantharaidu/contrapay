@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CurrencyRupee
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
@@ -138,7 +142,32 @@ fun ScanExpenseScreen(
     var isProcessing by remember { mutableStateOf(false) }
     var statusHint by remember { mutableStateOf("Point camera at any Indian UPI QR code") }
     var detectedDraft by remember { mutableStateOf<ScannedExpenseDraft?>(null) }
+    var pendingUpiDraft by remember { mutableStateOf<ScannedExpenseDraft?>(null) }
     var editableAmountInput by remember { mutableStateOf("") }
+
+    val upiPayLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val draftToUse = pendingUpiDraft
+        pendingUpiDraft = null
+        val response = result.data?.getStringExtra("response")
+        val statusExtra = result.data?.getStringExtra("Status")
+        when (ContraPaiseEngine.parseUpiPaymentStatus(response, statusExtra)) {
+            ContraPaiseEngine.UpiPaymentOutcome.SUCCESS -> {
+                onShowMessage("UPI payment succeeded — review and save your expense")
+                if (draftToUse != null) onUseDraftForRecording(draftToUse)
+            }
+            ContraPaiseEngine.UpiPaymentOutcome.PENDING -> {
+                onShowMessage("UPI payment is pending — verify in your UPI app before recording")
+            }
+            ContraPaiseEngine.UpiPaymentOutcome.FAILURE -> {
+                onShowMessage("UPI app declined the payment. Some merchant QRs block third-party launches — tap Copy UPI ID or scan directly in GPay.")
+            }
+            ContraPaiseEngine.UpiPaymentOutcome.CANCELLED -> {
+                onShowMessage("Payment cancelled or blocked by UPI app. Tap Copy UPI ID to pay directly inside GPay.")
+            }
+        }
+    }
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
@@ -642,13 +671,35 @@ fun ScanExpenseScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (!draft.payeeUpiId.isNullOrBlank()) {
-                                Text(
-                                    text = "UPI ID: ${draft.payeeUpiId}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "UPI ID: ${draft.payeeUpiId}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("UPI ID", draft.payeeUpiId))
+                                            onShowMessage("Copied ${draft.payeeUpiId} — paste in GPay to pay directly")
+                                        },
+                                        modifier = Modifier.testTag("scan_copy_upi_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy UPI ID",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                             }
                             if (!draft.receiptPath.isNullOrBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -692,21 +743,21 @@ fun ScanExpenseScreen(
                                     if (amt == null || amt <= 0L) {
                                         onShowMessage("Enter an amount to pay via UPI")
                                     } else {
-                                        ContraPaiseEngine.buildUpiPaymentUri(
+                                        ContraPaiseEngine.buildUpiPaymentUriFromScannedQr(
+                                            rawUpiUri = draft.rawUpiUri,
                                             payeeUpiId = draft.payeeUpiId,
                                             payeeName = draft.title,
                                             amountPaise = amt,
-                                            transactionNote = draft.note ?: "ContraPay expense"
+                                            transactionNote = draft.note ?: "Expense payment"
                                         ).onSuccess { uri ->
                                             try {
-                                                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                                context.startActivity(intent)
+                                                pendingUpiDraft = finalDraft
+                                                val intent = Intent(Intent.ACTION_VIEW, uri)
+                                                upiPayLauncher.launch(intent)
                                             } catch (_: Exception) {
-                                                onShowMessage("No UPI app detected — opening record form directly")
+                                                pendingUpiDraft = null
+                                                onShowMessage("No UPI app detected — copy the UPI ID or record expense manually")
                                             }
-                                            onUseDraftForRecording(finalDraft)
                                         }.onFailure { err ->
                                             onShowMessage(err.localizedMessage ?: "Invalid UPI QR details")
                                         }

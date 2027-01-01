@@ -325,30 +325,38 @@ private fun normBillKey(title: String, frequency: BillFrequency): String =
 fun ImportRecurringBillsDialog(
     wallets: List<AccountWallet>,
     existingBills: List<RecurringBill>,
+    initialMonthKey: String,
+    currentMonthKey: String,
+    availableMonths: List<String>,
     importState: com.example.viewmodel.TemplateImportUiState,
     onRequestPickFile: () -> Unit,
     onRequestSaveExcelTemplate: () -> Unit,
     onRequestSaveCsvTemplate: () -> Unit,
     onParseText: (rawText: String, sourceLabel: String) -> Unit,
     onDismiss: () -> Unit,
-    onImportSelected: (List<ParsedRecurringBillRow>, AccountWallet) -> Unit,
+    onImportSelected: (List<ParsedRecurringBillRow>, AccountWallet, String) -> Unit,
     onDownloadExcelTemplate: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val tokens = LocalContraSurfaceTokens.current
     var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) } // 0 = File, 1 = Notepad Paste
     var notepadText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var selectedTargetMonth by androidx.compose.runtime.saveable.rememberSaveable(initialMonthKey) {
+        mutableStateOf(initialMonthKey)
+    }
     var selectedWalletId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(wallets.first().id) }
     val selectedWallet = remember(selectedWalletId, wallets) {
         wallets.firstOrNull { it.id == selectedWalletId } ?: wallets.first()
     }
 
-    val existingByKey = remember(existingBills) {
-        existingBills.associateBy { normBillKey(it.title, it.frequencyEnum) }
+    val existingByKey = remember(existingBills, selectedTargetMonth, currentMonthKey) {
+        existingBills
+            .filter { it.belongsToMonth(selectedTargetMonth, currentMonthKey) }
+            .associateBy { normBillKey(it.title, it.frequencyEnum) }
     }
 
     val parsedRows = importState.rows
-    val matchStatuses = remember(parsedRows, existingByKey) {
+    val matchStatuses = remember(parsedRows, existingByKey, selectedTargetMonth) {
         val seenInFile = mutableSetOf<String>()
         parsedRows.map { row ->
             val key = normBillKey(row.title, row.frequency)
@@ -364,6 +372,7 @@ fun ImportRecurringBillsDialog(
                         } else emptyList()
                     ) &&
                     existing.categoryEnum == row.category &&
+                    existing.monthKey == selectedTargetMonth &&
                     (existing.payeeUpiId ?: "") == (row.payeeUpiId ?: "") -> ImportMatchStatus.DUPLICATE_SAME
                 else -> ImportMatchStatus.UPDATE
             }
@@ -385,9 +394,9 @@ fun ImportRecurringBillsDialog(
     val computedStatusText = importState.statusText ?: if (parsedRows.isNotEmpty()) {
         val label = importState.sourceLabel ?: "Template loaded"
         if (newCnt == 0 && updCnt == 0 && dupCnt > 0) {
-            "$label: ${parsedRows.size} row(s) found — all $dupCnt already exist with identical values. Edit an amount or add new rows to import."
+            "$label for $selectedTargetMonth: ${parsedRows.size} row(s) found — all $dupCnt already exist in $selectedTargetMonth. Pick another month or edit an amount to import."
         } else {
-            "$label: ${parsedRows.size} row(s) found • $newCnt new, $updCnt updates, $dupCnt duplicates skipped"
+            "$label for $selectedTargetMonth: ${parsedRows.size} row(s) found • $newCnt new, $updCnt updates, $dupCnt duplicates skipped"
         }
     } else null
 
@@ -576,6 +585,29 @@ fun ImportRecurringBillsDialog(
                         }
                     }
 
+                    item(key = "target_month_selector") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            item(key = "target_month_label") {
+                                Text(
+                                    text = "For Month:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            items(availableMonths, key = { "import_month_$it" }) { m ->
+                                FilterChip(
+                                    selected = selectedTargetMonth == m,
+                                    onClick = { selectedTargetMonth = m },
+                                    label = { Text(if (m == currentMonthKey) "$m (Now)" else m) },
+                                    modifier = Modifier.testTag("import_bill_month_$m")
+                                )
+                            }
+                        }
+                    }
+
                     if (wallets.isNotEmpty()) {
                         item(key = "wallet_selector") {
                             LazyRow(
@@ -747,14 +779,14 @@ fun ImportRecurringBillsDialog(
                         Text("Cancel")
                     }
                     Button(
-                        onClick = { onImportSelected(chosen, selectedWallet) },
+                        onClick = { onImportSelected(chosen, selectedWallet, selectedTargetMonth) },
                         enabled = chosen.isNotEmpty(),
                         modifier = Modifier
                             .weight(1.4f)
                             .height(48.dp)
                             .testTag("confirm_import_bills_button")
                     ) {
-                        Text("Import (${chosen.size})")
+                        Text("Import to $selectedTargetMonth (${chosen.size})")
                     }
                 }
             }

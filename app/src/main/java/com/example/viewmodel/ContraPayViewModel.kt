@@ -305,13 +305,14 @@ class ContraPayViewModel(
                     .filter { it.frequencyEnum == BillFrequency.DAILY }
                     .associate { bill ->
                         val tag = "daily_${bill.id}"
-                        val spentThisMonth = debitEntries
+                        val billMonth = bill.effectiveMonthKey(currentMonthKey)
+                        val spentInMonth = debitEntries
                             .filter { entry ->
                                 entry.budgetId == tag &&
-                                    monthFmt.format(Date(entry.entryDateMillis)) == currentMonthKey
+                                    monthFmt.format(Date(entry.entryDateMillis)) == billMonth
                             }
                             .sumOf { it.amountPaise }
-                        bill.id to spentThisMonth
+                        bill.id to spentInMonth
                     }
 
                 val activeGroups = allGroups.filter { !it.archived }
@@ -900,7 +901,8 @@ class ContraPayViewModel(
         frequency: BillFrequency,
         active: Boolean,
         reminderEnabled: Boolean = false,
-        reminderDaysBefore: Int = 2
+        reminderDaysBefore: Int = 2,
+        monthKey: String = currentMonthKey
     ) {
         viewModelScope.launch {
             repository.upsertBill(
@@ -917,14 +919,15 @@ class ContraPayViewModel(
                 frequency = frequency,
                 active = active,
                 reminderEnabled = reminderEnabled,
-                reminderDaysBefore = reminderDaysBefore
+                reminderDaysBefore = reminderDaysBefore,
+                monthKey = monthKey
             )
                 .onSuccess {
                     val schedSuffix = if (frequency == BillFrequency.WEEKLY) {
                         " (${BillFrequency.formatWeeklyDaysLabel(weeklyDays, dueDayOfMonth)})"
                     } else ""
                     val remSuffix = if (reminderEnabled) " • Reminder active" else ""
-                    _toastMessage.value = "Recurring bill saved$schedSuffix$remSuffix"
+                    _toastMessage.value = "Recurring bill saved ($monthKey)$schedSuffix$remSuffix"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save bill" }
         }
@@ -936,6 +939,7 @@ class ContraPayViewModel(
             return
         }
         viewModelScope.launch {
+            val billMonthKey = bill.effectiveMonthKey(currentMonthKey)
             val cycleKey = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
                 val weekKey = BillFrequency.currentWeekKey()
                 BillFrequency.evaluateWeeklySchedule(
@@ -946,9 +950,14 @@ class ContraPayViewModel(
                     fallbackDay = bill.dueDayOfMonth
                 ).activeCycleKey
             } else {
-                currentMonthKey
+                billMonthKey
             }
-            repository.markBillPaidForMonth(currentUserId, bill, cycleKey, actualPaidPaise)
+            val entryMillis = if (bill.frequencyEnum == BillFrequency.WEEKLY) {
+                System.currentTimeMillis()
+            } else {
+                defaultMillisForBudgetMonth(billMonthKey, bill.dueDayOfMonth)
+            }
+            repository.markBillPaidForMonth(currentUserId, bill, cycleKey, actualPaidPaise, entryMillis)
                 .onSuccess {
                     val paidText = ContraPaiseEngine.formatInr(actualPaidPaise)
                     _toastMessage.value = "${bill.title} paid $paidText ($cycleKey)"
@@ -1154,10 +1163,17 @@ class ContraPayViewModel(
 
     fun importRecurringBills(
         rows: List<com.example.domain.ParsedRecurringBillRow>,
-        wallet: AccountWallet
+        wallet: AccountWallet,
+        targetMonthKey: String = currentMonthKey
     ) {
         viewModelScope.launch {
-            repository.importRecurringBillsBatch(currentUserId, rows, wallet)
+            repository.importRecurringBillsBatch(
+                userId = currentUserId,
+                rows = rows,
+                wallet = wallet,
+                targetMonthKey = targetMonthKey,
+                currentMonthKey = currentMonthKey
+            )
                 .onSuccess { summary ->
                     clearTemplateImportState()
                     val parts = buildList {
@@ -1166,9 +1182,9 @@ class ContraPayViewModel(
                         if (summary.skippedDuplicates > 0) add("${summary.skippedDuplicates} duplicates skipped")
                     }
                     _toastMessage.value = if (parts.isEmpty()) {
-                        "No changes — all items already exist with the same values"
+                        "No changes for $targetMonthKey — all items already exist with the same values"
                     } else {
-                        "Recurring import: ${parts.joinToString(" • ")}"
+                        "Recurring import ($targetMonthKey): ${parts.joinToString(" • ")}"
                     }
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to import recurring expenses" }

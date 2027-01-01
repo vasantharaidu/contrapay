@@ -567,6 +567,7 @@ class ContraPayRepository(
                         "walletName" to bill.walletName.trim().ifBlank { "Account" }.take(50),
                         "payeeUpiId" to bill.payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
                         "frequency" to bill.frequencyEnum.name,
+                        "monthKey" to bill.monthKey?.trim()?.takeIf { Regex("^\\d{4}-\\d{2}$").matches(it) },
                         "lastPaidMonthKey" to bill.lastPaidMonthKey?.trim()?.take(10)?.takeIf { it.isNotEmpty() },
                         "lastActualPaidPaise" to bill.lastActualPaidPaise?.takeIf { it in 1L..100_000_000_000L },
                         "active" to bill.active,
@@ -1463,7 +1464,8 @@ class ContraPayRepository(
         frequency: BillFrequency,
         active: Boolean,
         reminderEnabled: Boolean = false,
-        reminderDaysBefore: Int = 2
+        reminderDaysBefore: Int = 2,
+        monthKey: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/bills") {
         val uid = requireUserId(userId)
         val safeTitle = title.trim().take(80)
@@ -1481,6 +1483,7 @@ class ContraPayRepository(
         }
         val safeUpi = payeeUpiId?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
         val safeReminderDays = reminderDaysBefore.coerceIn(0, 14)
+        val safeMonthKey = monthKey?.trim()?.takeIf { Regex("^\\d{4}-\\d{2}$").matches(it) }
 
         val col = userDoc(uid).collection("bills")
         if (billId.isNullOrBlank()) {
@@ -1497,6 +1500,7 @@ class ContraPayRepository(
                     "walletName" to walletName.take(50),
                     "payeeUpiId" to safeUpi,
                     "frequency" to frequency.name,
+                    "monthKey" to safeMonthKey,
                     "active" to active,
                     "reminderEnabled" to reminderEnabled,
                     "reminderDaysBefore" to safeReminderDays,
@@ -1516,6 +1520,7 @@ class ContraPayRepository(
                     "walletName" to walletName.take(50),
                     "payeeUpiId" to safeUpi,
                     "frequency" to frequency.name,
+                    "monthKey" to safeMonthKey,
                     "active" to active,
                     "reminderEnabled" to reminderEnabled,
                     "reminderDaysBefore" to safeReminderDays,
@@ -1529,7 +1534,8 @@ class ContraPayRepository(
         userId: String,
         bill: RecurringBill,
         monthKey: String,
-        actualPaidPaise: Long = bill.amountPaise
+        actualPaidPaise: Long = bill.amountPaise,
+        entryDateMillis: Long = System.currentTimeMillis()
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "users/$userId/bills/${bill.id}") {
         val uid = requireUserId(userId)
         require(actualPaidPaise in 1L..100_000_000_000L) { "Actual paid amount must be greater than ₹0.00" }
@@ -1564,7 +1570,7 @@ class ContraPayRepository(
                 "contraDirection" to ContraDirection.NONE.name,
                 "settlementStatus" to SettlementStatus.SETTLED.name,
                 "note" to noteText,
-                "entryDateMillis" to System.currentTimeMillis(),
+                "entryDateMillis" to entryDateMillis,
                 "createdAt" to serverTimestampValue(),
                 "updatedAt" to serverTimestampValue()
             ).toFirestorePayload()
@@ -1625,13 +1631,16 @@ class ContraPayRepository(
     suspend fun importRecurringBillsBatch(
         userId: String,
         rows: List<com.example.domain.ParsedRecurringBillRow>,
-        wallet: AccountWallet
+        wallet: AccountWallet,
+        targetMonthKey: String,
+        currentMonthKey: String = targetMonthKey
     ): Result<ImportBillsSummary> {
         val path = "users/$userId/bills"
         return try {
             val uid = requireUserId(userId)
             val validRows = rows.filter { it.title.isNotBlank() && it.budgetPaise in 1L..100_000_000_000L }
             require(validRows.isNotEmpty()) { "No valid recurring expenses selected for import" }
+            val safeMonthKey = targetMonthKey.trim().takeIf { Regex("^\\d{4}-\\d{2}$").matches(it) } ?: currentMonthKey
 
             fun normKey(title: String, freq: BillFrequency): String =
                 "${title.trim().lowercase().replace(Regex("\\s+"), " ")}|${freq.name}"
@@ -1639,6 +1648,7 @@ class ContraPayRepository(
             val col = userDoc(uid).collection("bills")
             val existingBills = col.get().await()
                 .toObjects(RecurringBill::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.belongsToMonth(safeMonthKey, currentMonthKey) }
             val existingByKey = existingBills.associateBy { normKey(it.title, it.frequencyEnum) }.toMutableMap()
 
             // Deduplicate within the uploaded file itself (keep last occurrence if repeated in same file)
@@ -1674,6 +1684,7 @@ class ContraPayRepository(
                         existing.dueDayOfMonth == safeDueDay &&
                         existing.effectiveWeeklyDays == safeWeeklyDays &&
                         existing.category == safeCategory.name &&
+                        existing.monthKey == safeMonthKey &&
                         (existing.payeeUpiId ?: "") == (safeUpi ?: "")
                     if (isExactDuplicate) {
                         skippedDuplicates++
@@ -1715,6 +1726,7 @@ class ContraPayRepository(
                                 "walletName" to wallet.name.take(50),
                                 "payeeUpiId" to safeUpi,
                                 "frequency" to row.frequency.name,
+                                "monthKey" to safeMonthKey,
                                 "active" to true,
                                 "updatedAt" to serverTimestampValue()
                             )
@@ -1734,6 +1746,7 @@ class ContraPayRepository(
                                 "walletName" to wallet.name.take(50),
                                 "payeeUpiId" to safeUpi,
                                 "frequency" to row.frequency.name,
+                                "monthKey" to safeMonthKey,
                                 "active" to true,
                                 "createdAt" to serverTimestampValue(),
                                 "updatedAt" to serverTimestampValue()

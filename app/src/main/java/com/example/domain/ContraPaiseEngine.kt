@@ -240,6 +240,39 @@ object ContraPaiseEngine {
         return Result.success(uri)
     }
 
+    private val EMAIL_DOMAIN_HANDLES = setOf(
+        "gmail", "yahoo", "outlook", "hotmail", "icloud", "protonmail", "proton",
+        "rediffmail", "live", "msn", "aol", "zoho", "ymail", "mail"
+    )
+
+    private val UPI_HANDLE_REGEX = Regex("^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9.-]{2,64}$")
+
+    fun isLikelyValidUpiId(raw: String?): Boolean {
+        val trimmed = raw?.trim()?.lowercase() ?: return false
+        if (!UPI_HANDLE_REGEX.matches(trimmed)) return false
+        val handle = trimmed.substringAfter("@")
+        // Reject email addresses accidentally captured from receipts (e.g. support@gmail.com -> support@gmail)
+        if (handle in EMAIL_DOMAIN_HANDLES || handle.contains(".com") || handle.contains(".in") || handle.contains(".org")) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Strips special characters (like '•', ':', '@', '&') that cause Google Pay India,
+     * PhonePe, and Paytm to reject upi://pay intents.
+     */
+    fun sanitizeUpiNote(raw: String?, fallback: String = "Expense Payment", maxLen: Int = 50): String {
+        val cleaned = raw
+            .orEmpty()
+            .replace(Regex("[^a-zA-Z0-9 ._-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(maxLen)
+            .trim()
+        return cleaned.ifBlank { fallback }
+    }
+
     fun buildUpiPaymentUri(
         payeeUpiId: String,
         payeeName: String,
@@ -247,23 +280,116 @@ object ContraPaiseEngine {
         transactionNote: String
     ): Result<Uri> {
         val trimmedUpi = payeeUpiId.trim()
-        if (trimmedUpi.isBlank() || !trimmedUpi.contains("@")) {
-            return Result.failure(IllegalArgumentException("Valid UPI ID (e.g. name@upi) is required"))
+        if (trimmedUpi.isBlank() || !isLikelyValidUpiId(trimmedUpi)) {
+            return Result.failure(IllegalArgumentException("Valid UPI ID (e.g. name@okaxis) is required"))
         }
         if (amountPaise <= 0L) {
             return Result.failure(IllegalArgumentException("Settlement amount must be greater than ₹0.00"))
         }
         val rupeesDecimal = "${amountPaise / 100L}.${(amountPaise % 100L).toString().padStart(2, '0')}"
+        val cleanName = sanitizeUpiNote(payeeName, fallback = "UPI Payee", maxLen = 50)
+        val cleanNote = sanitizeUpiNote(transactionNote, fallback = "Payment", maxLen = 50)
         val uri = Uri.Builder()
             .scheme("upi")
             .authority("pay")
             .appendQueryParameter("pa", trimmedUpi)
-            .appendQueryParameter("pn", payeeName.trim().ifBlank { "ContraPay Contact" })
+            .appendQueryParameter("pn", cleanName)
             .appendQueryParameter("am", rupeesDecimal)
             .appendQueryParameter("cu", "INR")
-            .appendQueryParameter("tn", transactionNote.take(50))
+            .appendQueryParameter("tn", cleanNote)
             .build()
         return Result.success(uri)
+    }
+
+    /**
+     * Builds a payment URI from a scanned UPI QR while preserving original NPCI merchant parameters
+     * (`mc`, `mode`, `orgid`, `tr`, `tid`, `mid`, `msid`, `mtid`, `url`, `sign`, etc.).
+     * Rebuilding from scratch without these parameters is a primary reason Google Pay rejects
+     * merchant QR intents from third-party apps.
+     */
+    fun buildUpiPaymentUriFromScannedQr(
+        rawUpiUri: String?,
+        payeeUpiId: String,
+        payeeName: String,
+        amountPaise: Long,
+        transactionNote: String
+    ): Result<Uri> {
+        val raw = rawUpiUri?.trim()
+        if (!raw.isNullOrBlank() && raw.lowercase().startsWith("upi://")) {
+            val original = runCatching { Uri.parse(raw) }.getOrNull()
+            if (original != null) {
+                if (amountPaise <= 0L) {
+                    return Result.failure(IllegalArgumentException("Payment amount must be greater than ₹0.00"))
+                }
+                val origAmountPaise = original.getQueryParameter("am")
+                    ?.let { parseInrToPaise(it) }
+                    ?.takeIf { it > 0L }
+                val hasCurrency = !original.getQueryParameter("cu").isNullOrBlank()
+                // Exact match with original QR amount & currency -> return verbatim so cryptographic `sign` stays valid!
+                if (origAmountPaise == amountPaise && hasCurrency) {
+                    return Result.success(original)
+                }
+
+                // Preserve every original NPCI parameter, only updating `am` (and adding `cu=INR` if missing).
+                // Drop `sign` only if modifying `am`, because a bank-signed QR won't match a tampered amount.
+                val rupeesDecimal = "${amountPaise / 100L}.${(amountPaise % 100L).toString().padStart(2, '0')}"
+                val builder = Uri.Builder()
+                    .scheme(original.scheme ?: "upi")
+                    .authority(original.authority ?: "pay")
+                val names = original.queryParameterNames
+                var wroteAmount = false
+                var wroteCurrency = false
+                for (key in names) {
+                    val lower = key.lowercase()
+                    if (lower == "sign" && origAmountPaise != amountPaise) continue
+                    val value = original.getQueryParameter(key) ?: continue
+                    when (lower) {
+                        "am" -> {
+                            builder.appendQueryParameter(key, rupeesDecimal)
+                            wroteAmount = true
+                        }
+                        "cu" -> {
+                            builder.appendQueryParameter(key, value.ifBlank { "INR" })
+                            wroteCurrency = true
+                        }
+                        "tn" -> builder.appendQueryParameter(key, sanitizeUpiNote(value, "Payment"))
+                        else -> builder.appendQueryParameter(key, value)
+                    }
+                }
+                if (!wroteAmount) builder.appendQueryParameter("am", rupeesDecimal)
+                if (!wroteCurrency) builder.appendQueryParameter("cu", "INR")
+                return Result.success(builder.build())
+            }
+        }
+        return buildUpiPaymentUri(
+            payeeUpiId = payeeUpiId,
+            payeeName = payeeName,
+            amountPaise = amountPaise,
+            transactionNote = transactionNote
+        )
+    }
+
+    enum class UpiPaymentOutcome {
+        SUCCESS,
+        PENDING,
+        FAILURE,
+        CANCELLED
+    }
+
+    fun parseUpiPaymentStatus(response: String?, statusExtra: String? = null): UpiPaymentOutcome {
+        val statusFromResponse = response
+            ?.split('&')
+            ?.firstOrNull { it.startsWith("Status=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.trim()
+            ?.uppercase()
+        val normalized = (statusFromResponse ?: statusExtra?.trim()?.uppercase()).orEmpty()
+        return when {
+            normalized == "SUCCESS" -> UpiPaymentOutcome.SUCCESS
+            normalized == "SUBMITTED" || normalized == "PENDING" -> UpiPaymentOutcome.PENDING
+            normalized == "FAILURE" || normalized == "FAILED" -> UpiPaymentOutcome.FAILURE
+            else -> UpiPaymentOutcome.CANCELLED
+        }
     }
 
     /**

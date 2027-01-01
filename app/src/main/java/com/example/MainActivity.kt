@@ -1580,7 +1580,7 @@ private fun AuthenticatedContraPayShell(
                                         showNewEntrySheet = true
                                     },
                                     onDeleteBudget = { viewModel.deleteBudget(it) },
-                                    onSaveBill = { id, title, cat, amt, day, weeklyDays, wallet, upi, freq, active, remEnabled, remDays ->
+                                    onSaveBill = { id, title, cat, amt, day, weeklyDays, wallet, upi, freq, active, remEnabled, remDays, billMonth ->
                                         viewModel.upsertBill(
                                             billId = id,
                                             title = title,
@@ -1593,7 +1593,8 @@ private fun AuthenticatedContraPayShell(
                                             frequency = freq,
                                             active = active,
                                             reminderEnabled = remEnabled,
-                                            reminderDaysBefore = remDays
+                                            reminderDaysBefore = remDays,
+                                            monthKey = billMonth
                                         )
                                     },
                                     onMarkBillPaid = { bill, actualPaise ->
@@ -1602,8 +1603,8 @@ private fun AuthenticatedContraPayShell(
                                     onLogDailySpend = { bill, spendPaise, note ->
                                         viewModel.logDailyBillSpend(bill, spendPaise, note)
                                     },
-                                    onImportBills = { rows, wallet ->
-                                        viewModel.importRecurringBills(rows, wallet)
+                                    onImportBills = { rows, wallet, targetMonth ->
+                                        viewModel.importRecurringBills(rows, wallet, targetMonth)
                                     },
                                     showImportDialog = showImportTemplateDialog,
                                     onShowImportDialogChange = { show -> showImportTemplateDialog = show },
