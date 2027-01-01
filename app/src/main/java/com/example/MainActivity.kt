@@ -817,7 +817,7 @@ private fun AuthenticatedContraPayShell(
     val updatePrefs by updateStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = UpdatePreferences())
     val playUpdateController = remember(context) { PlayInAppUpdateController(context.applicationContext) }
     val playUpdateState by playUpdateController.state.collectAsStateWithLifecycle()
-    val gitHubApkInstaller = remember(context) { GitHubApkInstaller(context.applicationContext) }
+    val gitHubApkInstaller = remember(context) { GitHubApkInstaller.getInstance(context.applicationContext) }
     val gitHubInstallState by gitHubApkInstaller.state.collectAsStateWithLifecycle()
     val playUpdateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -1133,7 +1133,7 @@ private fun AuthenticatedContraPayShell(
                                 gitHubApkInstaller.startDownloadAndInstall(
                                     release = latestRelease,
                                     cachedUpdateState = updateCheckState,
-                                    autoLaunchInstallerWhenReady = true,
+                                    autoLaunchInstallerWhenReady = false,
                                     activityContext = activity,
                                     onStatusMessage = { msg -> viewModel.showMessage(msg) }
                                 )
@@ -1150,7 +1150,7 @@ private fun AuthenticatedContraPayShell(
                         gitHubApkInstaller.startDownloadAndInstall(
                             release = release,
                             cachedUpdateState = updateCheckState,
-                            autoLaunchInstallerWhenReady = true,
+                            autoLaunchInstallerWhenReady = false,
                             activityContext = activity,
                             onStatusMessage = { msg -> viewModel.showMessage(msg) }
                         )
@@ -1860,7 +1860,7 @@ private fun AuthenticatedContraPayShell(
                     gitHubApkInstaller.startDownloadAndInstall(
                         release = availableUpdate.latestRelease,
                         cachedUpdateState = availableUpdate,
-                        autoLaunchInstallerWhenReady = true,
+                        autoLaunchInstallerWhenReady = false,
                         activityContext = activity,
                         onStatusMessage = { msg -> viewModel.showMessage(msg) }
                     )

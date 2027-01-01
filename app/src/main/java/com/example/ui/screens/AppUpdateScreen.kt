@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,27 +13,35 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +74,7 @@ import com.example.BuildConfig
 import com.example.data.AppReleaseNote
 import com.example.data.AppUpdateManager
 import com.example.data.GitHubApkInstallState
+import com.example.data.GitHubApkInstaller
 import com.example.data.InAppUpdateMode
 import com.example.data.PlayInAppUpdateState
 import com.example.data.UpdateCheckState
@@ -107,8 +117,26 @@ fun AppUpdateSubScreen(
     val currentVersion = BuildConfig.VERSION_NAME
 
     val isGitHubDownloading = gitHubInstallState is GitHubApkInstallState.Resolving ||
-        gitHubInstallState is GitHubApkInstallState.Downloading
+        gitHubInstallState is GitHubApkInstallState.Downloading ||
+        gitHubInstallState is GitHubApkInstallState.Verifying
+    val isAnyDownloadActive = isGitHubDownloading ||
+        playUpdateState is PlayInAppUpdateState.Downloading ||
+        playUpdateState is PlayInAppUpdateState.Installing
     val isChecking = updateState is UpdateCheckState.Checking || playUpdateState is PlayInAppUpdateState.Checking
+    val releaseHistory = remember(updateState) {
+        when (updateState) {
+            is UpdateCheckState.UpdateAvailable -> updateState.history
+            is UpdateCheckState.UpToDate -> updateState.history
+            is UpdateCheckState.Error -> updateState.history
+            else -> AppUpdateManager.bundledVersionHistory
+        }
+    }
+    val featuredRelease = remember(updateState, releaseHistory) {
+        when (updateState) {
+            is UpdateCheckState.UpdateAvailable -> updateState.latestRelease
+            else -> releaseHistory.firstOrNull()
+        }
+    }
 
     var shareDownloadInfo by remember {
         mutableStateOf(
@@ -196,14 +224,14 @@ fun AppUpdateSubScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Current Version & Live Update Status Card
+            // 1. Pangu / F-Droid-style Hero Status & Version Comparison Card
             item(key = "update_status_hero") {
                 ContraCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AppUpdateLogoBanner()
+                        AppUpdateLogoBanner(pauseAnimation = isAnyDownloadActive)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -216,7 +244,7 @@ fun AppUpdateSubScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(46.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center
@@ -225,12 +253,12 @@ fun AppUpdateSubScreen(
                                         imageVector = Icons.Default.SystemUpdate,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                                 Column {
                                     Text(
-                                        text = "ContraPay v$currentVersion (Build #${BuildConfig.VERSION_CODE})",
+                                        text = "ContraPay",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -247,6 +275,8 @@ fun AppUpdateSubScreen(
                                     SemanticStatusPill(label = "Install Ready", tone = BadgeTone.RECEIVABLE)
                                 gitHubInstallState is GitHubApkInstallState.NeedsInstallPermission ->
                                     SemanticStatusPill(label = "Allow Install", tone = BadgeTone.AWAITING)
+                                gitHubInstallState is GitHubApkInstallState.Verifying ->
+                                    SemanticStatusPill(label = "Verifying", tone = BadgeTone.CONTRA)
                                 isGitHubDownloading ->
                                     SemanticStatusPill(label = "Downloading", tone = BadgeTone.CONTRA)
                                 playUpdateState is PlayInAppUpdateState.DownloadedReadyToInstall ->
@@ -271,6 +301,19 @@ fun AppUpdateSubScreen(
                                     SemanticStatusPill(label = "Installed", tone = BadgeTone.NEUTRAL)
                             }
                         }
+
+                        // Side-by-side Version Comparison Strip
+                        val targetVersionLabel = when {
+                            playUpdateState is PlayInAppUpdateState.ReadyToUpdate ->
+                                "Build #${playUpdateState.availableVersionCode}"
+                            updateState is UpdateCheckState.UpdateAvailable ->
+                                updateState.latestRelease.displayVersionLabel
+                            else -> null
+                        }
+                        VersionComparisonRow(
+                            currentLabel = "v$currentVersion (#${BuildConfig.VERSION_CODE})",
+                            targetLabel = targetVersionLabel
+                        )
 
                         // Native Google Play In-App Update states take priority when available
                         when (playUpdateState) {
@@ -427,6 +470,7 @@ fun AppUpdateSubScreen(
                                 when (gitHubInstallState) {
                                     is GitHubApkInstallState.Resolving,
                                     is GitHubApkInstallState.Downloading,
+                                    is GitHubApkInstallState.Verifying,
                                     is GitHubApkInstallState.NeedsInstallPermission,
                                     is GitHubApkInstallState.ReadyToInstall,
                                     is GitHubApkInstallState.Failed -> {
@@ -458,25 +502,47 @@ fun AppUpdateSubScreen(
                             }
                         }
 
-                        // Manual Check Button
-                        Button(
-                            onClick = onCheckNow,
-                            enabled = !isChecking &&
-                                !isGitHubDownloading &&
-                                playUpdateState !is PlayInAppUpdateState.Downloading &&
-                                playUpdateState !is PlayInAppUpdateState.Installing,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("manual_check_updates_button")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (isChecking) "Checking…" else "Check for Updates Now"
-                            )
+                        // Manual Check Button (subtle when an update download/install card already owns the CTA)
+                        if (isAnyDownloadActive) {
+                            OutlinedButton(
+                                onClick = onCheckNow,
+                                enabled = false,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("manual_check_updates_button")
+                            ) {
+                                Text("Update in Progress…")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onCheckNow,
+                                enabled = !isChecking,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("manual_check_updates_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (isChecking) "Checking…" else "Check for Updates Now")
+                            }
                         }
                     }
+                }
+            }
+
+            // 2. What's New / Release Notes Card (Pangu / F-Droid style scannable changelog)
+            if (featuredRelease != null) {
+                item(key = "whats_new_card") {
+                    WhatsNewReleaseCard(
+                        latestRelease = featuredRelease,
+                        previousReleases = releaseHistory.filterNot {
+                            it.normalizedVersion == featuredRelease.normalizedVersion &&
+                                it.displayVersionLabel == featuredRelease.displayVersionLabel
+                        },
+                        isUpdateAvailable = updateState is UpdateCheckState.UpdateAvailable
+                    )
                 }
             }
 
@@ -648,16 +714,259 @@ fun AppUpdateSubScreen(
 }
 
 @Composable
-private fun AppUpdateLogoBanner() {
+private fun AppUpdateLogoBanner(pauseAnimation: Boolean = false) {
     AnimatedContraPayLogo(
         modifier = Modifier
             .fillMaxWidth()
-            .height(145.dp)
+            .height(112.dp)
             .clip(RoundedCornerShape(14.dp))
             .testTag("app_update_animated_logo"),
-        maxDecodeWidthPx = 320,
-        contentDescriptionText = "ContraPay animated logo"
+        maxDecodeWidthPx = 240,
+        enableAnimation = !pauseAnimation,
+        contentDescriptionText = "ContraPay logo"
     )
+}
+
+@Composable
+private fun VersionComparisonRow(
+    currentLabel: String,
+    targetLabel: String?
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Installed",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = currentLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (targetLabel != null) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = "Latest",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = targetLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateStepProgressStrip(activeStep: Int) {
+    // activeStep: 0 = Downloading, 1 = Verifying, 2 = Ready/Install
+    val steps = listOf("Download", "Verify", "Install")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        steps.forEachIndexed { index, label ->
+            val completed = index < activeStep
+            val current = index == activeStep
+            val circleColor = when {
+                completed || current -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
+            val contentColor = when {
+                completed || current -> MaterialTheme.colorScheme.onPrimary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(circleColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (completed) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "${index + 1}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = contentColor
+                        )
+                    }
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (current) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (current || completed) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            if (index < steps.lastIndex) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .height(2.dp)
+                        .background(
+                            if (index < activeStep) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhatsNewReleaseCard(
+    latestRelease: AppReleaseNote,
+    previousReleases: List<AppReleaseNote>,
+    isUpdateAvailable: Boolean
+) {
+    var showOlder by remember { mutableStateOf(false) }
+    ContraCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isUpdateAvailable) {
+                        "What's New in ${latestRelease.displayVersionLabel}"
+                    } else {
+                        "Release Notes (${latestRelease.displayVersionLabel})"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (latestRelease.releaseDate.isNotBlank()) {
+                    Text(
+                        text = latestRelease.releaseDate,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (latestRelease.title.isNotBlank()) {
+                Text(
+                    text = latestRelease.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                latestRelease.highlights.take(6).forEach { note ->
+                    Text(
+                        text = "• $note",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (previousReleases.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showOlder = !showOlder }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Previous Versions (${previousReleases.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = if (showOlder) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (showOlder) "Hide previous versions" else "Show previous versions",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                AnimatedVisibility(visible = showOlder) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        previousReleases.take(5).forEach { rel ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = rel.displayVersionLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = rel.releaseDate,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = rel.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -730,21 +1039,26 @@ private fun GitHubInstallStatusCard(
 ) {
     when (state) {
         is GitHubApkInstallState.Resolving -> {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
                     .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-                Text(
-                    text = "Preparing ${state.versionLabel} download…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f)
-                )
+                UpdateStepProgressStrip(activeStep = 0)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                    Text(
+                        text = "Connecting to GitHub for ${state.versionLabel}…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -752,33 +1066,71 @@ private fun GitHubInstallStatusCard(
             val pct = (state.progressFraction * 100f).toInt()
             val downloadedMb = state.bytesDownloaded / (1024f * 1024f)
             val totalMb = state.totalBytes / (1024f * 1024f)
+            val speedLabel = GitHubApkInstaller.formatSpeedLabel(state.bytesPerSecond)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = if (state.totalBytes > 0L) {
-                        "Downloading ${state.versionLabel} inside app… $pct% (%.1f / %.1f MB)".format(Locale.US, downloadedMb, totalMb)
-                    } else {
-                        "Downloading ${state.versionLabel} inside app… %.1f MB".format(Locale.US, downloadedMb)
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
+                UpdateStepProgressStrip(activeStep = 0)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Downloading ${state.versionLabel}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (state.totalBytes > 0L) "$pct%" else "%.1f MB".format(Locale.US, downloadedMb),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 if (state.totalBytes > 0L) {
                     LinearProgressIndicator(
                         progress = { state.progressFraction },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
                     )
                 } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (state.totalBytes > 0L) {
+                            "%.1f / %.1f MB".format(Locale.US, downloadedMb, totalMb)
+                        } else {
+                            "%.1f MB downloaded".format(Locale.US, downloadedMb)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (speedLabel.isNotBlank()) {
+                        Text(
+                            text = speedLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Text(
-                    text = "Android's update prompt will open automatically as soon as the download completes.",
+                    text = "Stays inside ContraPay until you tap Install — you can cancel anytime.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -794,6 +1146,30 @@ private fun GitHubInstallStatusCard(
             }
         }
 
+        is GitHubApkInstallState.Verifying -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                UpdateStepProgressStrip(activeStep = 1)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                    Text(
+                        text = "Verifying ${state.versionLabel} package integrity…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         is GitHubApkInstallState.NeedsInstallPermission -> {
             Column(
                 modifier = Modifier
@@ -803,6 +1179,7 @@ private fun GitHubInstallStatusCard(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                UpdateStepProgressStrip(activeStep = 2)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -820,7 +1197,7 @@ private fun GitHubInstallStatusCard(
                     )
                 }
                 Text(
-                    text = "${state.versionLabel} is downloaded inside ContraPay! Enable \"Allow from this source\" once on the next screen, then return and installation starts automatically.",
+                    text = "${state.versionLabel} is downloaded and verified! Enable \"Allow from this source\" once on the next screen, then return to finish installing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
@@ -847,14 +1224,25 @@ private fun GitHubInstallStatusCard(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                UpdateStepProgressStrip(activeStep = 2)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${state.versionLabel} Verified & Ready",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
                 Text(
-                    text = "${state.versionLabel} Downloaded & Ready",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                Text(
-                    text = "Tap below to open Android's update prompt for ${state.versionLabel}. Android will briefly close ContraPay while swapping the update — then tap Open (or the notification) to return with all your data safe.",
+                    text = "Tap below to open Android's installer. Android will briefly restart ContraPay while applying the update — your data stays safe.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )

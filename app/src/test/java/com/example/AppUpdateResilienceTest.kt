@@ -60,4 +60,18 @@ class AppUpdateResilienceTest {
         assertEquals(directUrl, resolved!!.downloadUrl)
         assertTrue(resolved.isDirectApkFile)
     }
+
+    @Test
+    fun formatSpeedLabel_formatsBytesKilobytesAndMegabytes() {
+        assertEquals("", GitHubApkInstaller.formatSpeedLabel(0L))
+        assertEquals("", GitHubApkInstaller.formatSpeedLabel(-500L))
+        assertEquals("512 KB/s", GitHubApkInstaller.formatSpeedLabel(512L * 1024L))
+        assertEquals("2.5 MB/s", GitHubApkInstaller.formatSpeedLabel((2.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun verifyingState_preservesVersionLabel() {
+        val verifying = GitHubApkInstallState.Verifying("v1.9.0")
+        assertEquals("v1.9.0", verifying.versionLabel)
+    }
 }
